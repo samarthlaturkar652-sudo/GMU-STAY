@@ -1,0 +1,8 @@
+{
+  "name": "Remix Crestview Hostel Management System",
+  "description": "Centralized college hostel administration and student portal for managing rooms, allocations, fees, attendance, visitors, complaints, and notices.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
