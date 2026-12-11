@@ -26,18 +26,8 @@ export interface AuthRequest extends Request {
   sessionTokenHash?: string;
 }
 
-function getEnvAdminPasscode(): string {
-  return (process.env.ADMIN_PASSCODE || '').trim();
-}
-
 function hashToken(rawToken: string): string {
   return crypto.createHash('sha256').update(rawToken).digest('hex');
-}
-
-function timingSafeStringEqual(a: string, b: string): boolean {
-  const digestA = crypto.createHash('sha256').update(a).digest();
-  const digestB = crypto.createHash('sha256').update(b).digest();
-  return crypto.timingSafeEqual(digestA, digestB);
 }
 
 export function hashPassword(password: string): string {
@@ -141,9 +131,6 @@ async function createSessionForUser(userId: number): Promise<string> {
 export async function getAuthBootstrapStatus(): Promise<{
   needsAdminSetup: boolean;
 }> {
-  if (getEnvAdminPasscode().length > 0) {
-    return { needsAdminSetup: false };
-  }
   const claimedAdmins = await db
     .select({ id: users.id })
     .from(users)
@@ -158,13 +145,6 @@ export async function setupInitialAdmin(input: {
   email: string;
   password: string;
 }): Promise<{ token: string; user: AppUserRecord }> {
-  if (getEnvAdminPasscode().length > 0) {
-    throw new BusinessError(
-      'Administrator access is already configured via server settings. Please sign in.',
-      403
-    );
-  }
-
   const normalizedEmail = input.email.trim().toLowerCase();
   const cleanName = input.fullName.trim();
   const passwordHash = hashPassword(input.password);
@@ -242,20 +222,15 @@ export async function loginWithEmailPassword(input: {
     throw new BusinessError('Invalid email or password.', 401);
   }
 
-  const envAdminPasscode = getEnvAdminPasscode();
-  let isValid = false;
-
-  if (dbUser.role === 'ADMIN' && envAdminPasscode.length > 0) {
-    isValid = timingSafeStringEqual(input.password, envAdminPasscode);
-  } else if (dbUser.passwordHash) {
-    isValid = verifyPassword(input.password, dbUser.passwordHash);
-  } else {
+  if (!dbUser.passwordHash) {
     recordFailedAttempt(rateKey);
     throw new BusinessError(
       'No password has been set for this account yet. Complete initial Admin Setup or create a student password.',
       401
     );
   }
+
+  const isValid = verifyPassword(input.password, dbUser.passwordHash);
 
   if (!isValid) {
     recordFailedAttempt(rateKey);

@@ -274,12 +274,54 @@ VALUES
   ('Sunday', 'Dinner', 'Phulka, Plain Rice, Dal Tadka, Matar Paneer, Halwa', '07:30 PM', '09:00 PM', 'Veg', NULL);
 `;
 
+const REQUIRED_TABLES = [
+  'users',
+  'user_sessions',
+  'rooms',
+  'students',
+  'room_allocations',
+  'fee_payments',
+  'complaints',
+  'visitors',
+  'attendance',
+  'notices',
+  'mess_menu_meals',
+  'meal_ratings',
+  'lost_items',
+  'food_deliveries',
+];
+
 async function initializeDatabaseOnce(): Promise<void> {
   if (!isDatabaseConfigured()) {
     return;
   }
 
-  await pool.query(SCHEMA_SQL);
+  // First check whether all required tables and upgraded columns already exist
+  // (safe for least-privilege Cloud SQL runtime users without schema DDL privileges)
+  const [existingTablesRes, existingColsRes] = await Promise.all([
+    pool.query<{ table_name: string }>(
+      `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'`
+    ),
+    pool.query<{ table_name: string; column_name: string }>(
+      `SELECT table_name, column_name
+       FROM information_schema.columns
+       WHERE table_schema = 'public'
+         AND ((table_name = 'users' AND column_name = 'password_hash')
+           OR (table_name = 'fee_payments' AND column_name = 'paid_amount'))`
+    ),
+  ]);
+  const existingSet = new Set(existingTablesRes.rows.map((r) => r.table_name));
+  const missingTables = REQUIRED_TABLES.filter((t) => !existingSet.has(t));
+  const existingColSet = new Set(
+    existingColsRes.rows.map((r) => `${r.table_name}.${r.column_name}`)
+  );
+  const missingUpgradedCols =
+    !existingColSet.has('users.password_hash') || !existingColSet.has('fee_payments.paid_amount');
+
+  if (missingTables.length > 0 || missingUpgradedCols) {
+    // Only execute DDL on a fresh or older database (e.g., Vercel / Neon / Supabase)
+    await pool.query(SCHEMA_SQL);
+  }
 
   // Seed starter rooms & weekly mess menu only on a completely fresh database
   const [roomsCountRes, menuCountRes] = await Promise.all([

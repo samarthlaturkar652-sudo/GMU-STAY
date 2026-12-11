@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool, type PoolConfig } from 'pg';
 import * as schema from './schema.ts';
@@ -6,17 +7,35 @@ declare global {
   var _postgresPool: Pool | undefined;
 }
 
-function getConnectionString(): string | undefined {
-  return (
+function getValidConnectionString(): string | undefined {
+  const raw = (
     process.env.DATABASE_URL ||
     process.env.POSTGRES_URL ||
     process.env.POSTGRES_PRISMA_URL ||
-    undefined
-  )?.trim() || undefined;
+    ''
+  )
+    .trim()
+    .replace(/^['"]|['"]$/g, '')
+    .trim();
+
+  if (!raw) return undefined;
+  if (!raw.startsWith('postgres://') && !raw.startsWith('postgresql://')) {
+    return undefined;
+  }
+
+  try {
+    const parsed = new URL(raw);
+    if (!parsed.hostname || parsed.hostname === 'base' || parsed.hostname === 'host') {
+      return undefined;
+    }
+    return raw;
+  } catch {
+    return undefined;
+  }
 }
 
 export function isDatabaseConfigured(): boolean {
-  if (getConnectionString()) return true;
+  if (getValidConnectionString()) return true;
   return Boolean(process.env.SQL_HOST && process.env.SQL_DB_NAME && process.env.SQL_USER);
 }
 
@@ -49,7 +68,7 @@ function shouldUseSsl(connectionString?: string, host?: string): boolean {
 
 export const createPool = () => {
   if (!global._postgresPool) {
-    const connectionString = getConnectionString();
+    const connectionString = getValidConnectionString();
     const isServerless = Boolean(process.env.VERCEL);
 
     const config: PoolConfig = connectionString
