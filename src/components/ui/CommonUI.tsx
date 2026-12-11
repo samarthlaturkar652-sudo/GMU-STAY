@@ -62,7 +62,10 @@ export const StatusText: React.FC<{ status: string }> = ({ status }) => {
     normalized === 'available' ||
     normalized === 'approved' ||
     normalized === 'active' ||
-    normalized === 'present'
+    normalized === 'present' ||
+    normalized === 'found' ||
+    normalized === 'returned' ||
+    normalized === 'delivered to room'
   ) {
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 whitespace-nowrap">
@@ -78,7 +81,12 @@ export const StatusText: React.FC<{ status: string }> = ({ status }) => {
     normalized === 'partial' ||
     normalized === 'out on pass' ||
     normalized === 'late entry' ||
-    normalized === 'medium'
+    normalized === 'medium' ||
+    normalized === 'reported' ||
+    normalized === 'searching' ||
+    normalized === 'ordered' ||
+    normalized === 'arrived at gate' ||
+    normalized === 'out for room delivery'
   ) {
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 whitespace-nowrap">
@@ -99,7 +107,8 @@ export const StatusText: React.FC<{ status: string }> = ({ status }) => {
     normalized === 'full' ||
     normalized === 'rejected' ||
     normalized === 'absent' ||
-    normalized === 'high'
+    normalized === 'high' ||
+    normalized === 'cancelled'
   ) {
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-rose-700 whitespace-nowrap">

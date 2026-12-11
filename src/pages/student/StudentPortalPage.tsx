@@ -1,7 +1,24 @@
-import React, { useEffect, useState, useCallback } from 'react';
-import { Plus, Receipt, Pin, Printer } from 'lucide-react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import {
+  Clock,
+  PackageSearch,
+  Pin,
+  Plus,
+  Printer,
+  Receipt,
+  ShoppingBag,
+  Star,
+} from 'lucide-react';
 import { api, extractApiError } from '../../lib/api.ts';
-import { ComplaintCategory, FeePayment, StudentPortalData } from '../../types/hostel.ts';
+import {
+  ComplaintCategory,
+  DayOfWeek,
+  FeePayment,
+  FoodDeliveryPlatform,
+  LostItemCategory,
+  MessMenuMeal,
+  StudentPortalData,
+} from '../../types/hostel.ts';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { useToast } from '../../context/ToastContext.tsx';
 import {
@@ -14,7 +31,25 @@ import {
   formatINR,
 } from '../../components/ui/CommonUI.tsx';
 
-type PortalTab = 'overview' | 'fees' | 'complaints' | 'notices' | 'attendance';
+type PortalTab =
+  | 'overview'
+  | 'mess'
+  | 'food-delivery'
+  | 'lost-items'
+  | 'fees'
+  | 'complaints'
+  | 'notices'
+  | 'attendance';
+
+const DAYS: DayOfWeek[] = [
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+  'Sunday',
+];
 
 const CATEGORIES: ComplaintCategory[] = [
   'Electricity',
@@ -25,6 +60,38 @@ const CATEGORIES: ComplaintCategory[] = [
   'Food',
   'Other',
 ];
+
+const LOST_CATEGORIES: LostItemCategory[] = [
+  'Electronics',
+  'ID / Documents',
+  'Keys & Wallet',
+  'Books & Stationery',
+  'Clothing & Accessories',
+  'Cash / Valuables',
+  'Other',
+];
+
+const FOOD_PLATFORMS: FoodDeliveryPlatform[] = [
+  'Swiggy',
+  'Zomato',
+  'Dominos',
+  'Blinkit / Instamart',
+  'Local Restaurant',
+  'Other',
+];
+
+function getTodayWeekday(): DayOfWeek {
+  const map: DayOfWeek[] = [
+    'Sunday',
+    'Monday',
+    'Tuesday',
+    'Wednesday',
+    'Thursday',
+    'Friday',
+    'Saturday',
+  ];
+  return map[new Date().getDay()] || 'Monday';
+}
 
 export const StudentPortalPage: React.FC = () => {
   const { profile } = useAuth();
@@ -47,6 +114,38 @@ export const StudentPortalPage: React.FC = () => {
   const [submittingComplaint, setSubmittingComplaint] = useState(false);
   const [receiptTarget, setReceiptTarget] = useState<FeePayment | null>(null);
 
+  // Mess menu & rating state
+  const [selectedMenuDay, setSelectedMenuDay] = useState<DayOfWeek | 'ALL'>(getTodayWeekday());
+  const [ratingMeal, setRatingMeal] = useState<MessMenuMeal | null>(null);
+  const [ratingStars, setRatingStars] = useState<number>(5);
+  const [ratingFeedback, setRatingFeedback] = useState<string>('');
+  const [submittingRating, setSubmittingRating] = useState(false);
+
+  // Lost item state
+  const [lostModalOpen, setLostModalOpen] = useState(false);
+  const [lostForm, setLostForm] = useState({
+    itemName: '',
+    category: 'Electronics' as LostItemCategory,
+    description: '',
+    lastSeenLocation: '',
+    lostDate: new Date().toISOString().slice(0, 10),
+  });
+  const [submittingLost, setSubmittingLost] = useState(false);
+
+  // Food delivery state
+  const [deliveryModalOpen, setDeliveryModalOpen] = useState(false);
+  const [deliveryForm, setDeliveryForm] = useState({
+    platform: 'Swiggy' as FoodDeliveryPlatform,
+    restaurantName: '',
+    orderReference: '',
+    itemsSummary: '',
+    expectedTime: '08:30 PM',
+    deliveryPersonContact: '',
+    paymentMode: 'Prepaid' as 'Prepaid' | 'Cash on Delivery',
+    deliveryInstructions: '',
+  });
+  const [submittingDelivery, setSubmittingDelivery] = useState(false);
+
   const loadPortal = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -68,6 +167,12 @@ export const StudentPortalPage: React.FC = () => {
     void loadPortal();
   }, [loadPortal]);
 
+  const filteredMessMenu = useMemo(() => {
+    if (!data?.messMenu) return [];
+    if (selectedMenuDay === 'ALL') return data.messMenu;
+    return data.messMenu.filter((m) => m.dayOfWeek === selectedMenuDay);
+  }, [data?.messMenu, selectedMenuDay]);
+
   const handleSubmitComplaint = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!data?.student) return;
@@ -85,6 +190,104 @@ export const StudentPortalPage: React.FC = () => {
       showToast(extractApiError(err), 'error');
     } finally {
       setSubmittingComplaint(false);
+    }
+  };
+
+  const openRateMealModal = (meal: MessMenuMeal) => {
+    setRatingMeal(meal);
+    setRatingStars(meal.myRating?.rating ?? 5);
+    setRatingFeedback(meal.myRating?.feedback ?? '');
+  };
+
+  const handleSubmitRating = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ratingMeal || !data?.student) return;
+    setSubmittingRating(true);
+    try {
+      await api.post('/mess-menu/ratings', {
+        mealId: ratingMeal.id,
+        rating: ratingStars,
+        feedback: ratingFeedback.trim() || null,
+        ratingDate: new Date().toISOString().slice(0, 10),
+        ...(isAdmin ? { studentId: data.student.id } : {}),
+      });
+      showToast(`Thank you! Rated ${ratingMeal.mealType} ${ratingStars}/5`);
+      setRatingMeal(null);
+      await loadPortal();
+    } catch (err) {
+      showToast(extractApiError(err), 'error');
+    } finally {
+      setSubmittingRating(false);
+    }
+  };
+
+  const handleSubmitLostItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!data?.student) return;
+    setSubmittingLost(true);
+    try {
+      await api.post('/lost-items', {
+        ...lostForm,
+        ...(isAdmin ? { studentId: data.student.id } : {}),
+      });
+      showToast('Lost item reported to Warden & Security Lost & Found Desk');
+      setLostModalOpen(false);
+      setLostForm({
+        itemName: '',
+        category: 'Electronics',
+        description: '',
+        lastSeenLocation: data.room ? `Room ${data.room.roomNumber}` : '',
+        lostDate: new Date().toISOString().slice(0, 10),
+      });
+      await loadPortal();
+    } catch (err) {
+      showToast(extractApiError(err), 'error');
+    } finally {
+      setSubmittingLost(false);
+    }
+  };
+
+  const handleSubmitFoodDelivery = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!data?.student) return;
+    setSubmittingDelivery(true);
+    try {
+      await api.post('/food-deliveries', {
+        ...deliveryForm,
+        deliveryPersonContact: deliveryForm.deliveryPersonContact.trim() || null,
+        deliveryInstructions: deliveryForm.deliveryInstructions.trim() || null,
+        ...(isAdmin ? { studentId: data.student.id } : {}),
+      });
+      showToast('Food order info sent to Main Gate Security for room delivery');
+      setDeliveryModalOpen(false);
+      setDeliveryForm({
+        platform: 'Swiggy',
+        restaurantName: '',
+        orderReference: '',
+        itemsSummary: '',
+        expectedTime: '08:30 PM',
+        deliveryPersonContact: '',
+        paymentMode: 'Prepaid',
+        deliveryInstructions: '',
+      });
+      await loadPortal();
+    } catch (err) {
+      showToast(extractApiError(err), 'error');
+    } finally {
+      setSubmittingDelivery(false);
+    }
+  };
+
+  const handleCancelDelivery = async (deliveryId: number) => {
+    if (!data?.student) return;
+    try {
+      await api.patch(`/food-deliveries/${deliveryId}/cancel`, {
+        ...(isAdmin ? { studentId: data.student.id } : {}),
+      });
+      showToast('Food delivery notice cancelled');
+      await loadPortal();
+    } catch (err) {
+      showToast(extractApiError(err), 'error');
     }
   };
 
@@ -207,7 +410,8 @@ export const StudentPortalPage: React.FC = () => {
                 {formatINR(data.feeSummary.totalPaid)}
               </p>
               <p className="mt-1 text-xs text-slate-500 font-mono tabular-nums">
-                Monthly tariff: {formatINR(data.feeSummary.monthlyFee)}
+                of {formatINR(data.feeSummary.totalBilled)} billed · Tariff{' '}
+                {formatINR(data.feeSummary.monthlyFee)}/mo
               </p>
             </div>
 
@@ -217,7 +421,7 @@ export const StudentPortalPage: React.FC = () => {
                 {formatINR(data.feeSummary.pendingAmount)}
               </p>
               <p className="mt-1 text-xs text-slate-500">
-                {data.feeSummary.pendingAmount === 0 ? 'All dues cleared' : 'Due for current cycle'}
+                {data.feeSummary.pendingAmount === 0 ? 'All dues cleared' : 'Remaining balance due'}
               </p>
             </div>
 
@@ -237,10 +441,13 @@ export const StudentPortalPage: React.FC = () => {
             {(
               [
                 { id: 'overview', label: 'Profile & Room' },
+                { id: 'mess', label: 'Mess Menu & Ratings' },
+                { id: 'food-delivery', label: 'Food Delivery' },
+                { id: 'lost-items', label: 'Lost Items' },
                 { id: 'fees', label: 'Fee History' },
                 { id: 'complaints', label: 'My Complaints' },
                 { id: 'notices', label: 'Hostel Notices' },
-                { id: 'attendance', label: 'Attendance History' },
+                { id: 'attendance', label: 'Attendance' },
               ] as { id: PortalTab; label: string }[]
             ).map((tab) => (
               <button
@@ -358,6 +565,300 @@ export const StudentPortalPage: React.FC = () => {
             </div>
           )}
 
+          {activeTab === 'mess' && (
+            <div className="space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900 font-display">
+                    Daily Mess Menu &amp; Serving Timings
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Check meal dishes, dining hall hours, and share your food quality rating.
+                  </p>
+                </div>
+                <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMenuDay('ALL')}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                      selectedMenuDay === 'ALL'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Full Week
+                  </button>
+                  {DAYS.map((day) => (
+                    <button
+                      key={day}
+                      type="button"
+                      onClick={() => setSelectedMenuDay(day)}
+                      className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                        selectedMenuDay === day
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {day.slice(0, 3)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {filteredMessMenu.length === 0 ? (
+                <EmptyState
+                  title="No meals published for this day"
+                  description="The mess office has not published menu items for the selected day yet."
+                />
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {filteredMessMenu.map((meal) => (
+                    <div
+                      key={meal.id}
+                      className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col justify-between gap-4"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+                          <span className="font-medium text-slate-700">
+                            {meal.dayOfWeek}
+                            {meal.dietaryNote ? ` · ${meal.dietaryNote}` : ''}
+                          </span>
+                          <span className="inline-flex items-center gap-1 font-mono tabular-nums text-slate-600">
+                            <Clock className="w-3.5 h-3.5 text-slate-400" />
+                            {meal.servingStart} – {meal.servingEnd}
+                          </span>
+                        </div>
+                        <h3 className="mt-1.5 text-base font-semibold text-slate-900 font-display">
+                          {meal.mealType}
+                        </h3>
+                        <p className="mt-1.5 text-sm text-slate-700 leading-relaxed">
+                          {meal.items}
+                        </p>
+                        {meal.specialNote && (
+                          <p className="mt-1 text-xs font-medium text-emerald-700">
+                            {meal.specialNote}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-3">
+                        <div className="text-xs text-slate-600">
+                          {meal.ratingCount > 0 ? (
+                            <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                              <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500" />
+                              <strong className="text-slate-900">
+                                {meal.averageRating.toFixed(1)}
+                              </strong>
+                              <span className="text-slate-500">
+                                ({meal.ratingCount} {meal.ratingCount === 1 ? 'rating' : 'ratings'})
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">No ratings yet</span>
+                          )}
+                          {meal.myRating && (
+                            <span className="ml-2 text-emerald-700 font-medium">
+                              · Your rating: {meal.myRating.rating}/5
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => openRateMealModal(meal)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+                        >
+                          <Star className="w-3.5 h-3.5 text-amber-500" />
+                          {meal.myRating ? 'Update Rating' : 'Rate Food'}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'food-delivery' && (
+            <div className="space-y-4">
+              <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900 font-display">
+                    Security Gate Food Delivery to Room
+                  </h2>
+                  <p className="text-xs text-slate-600 mt-1 max-w-2xl">
+                    Ordered food from Swiggy, Zomato, or a restaurant? Submit your order details
+                    here so hostel security can verify your parcel at the main gate and deliver it
+                    straight to{' '}
+                    <span className="font-mono font-semibold text-slate-900">
+                      {data.room ? `Room ${data.room.roomNumber}` : 'your room'}
+                    </span>
+                    .
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDeliveryModalOpen(true)}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg whitespace-nowrap shrink-0"
+                >
+                  <ShoppingBag className="w-4 h-4" />
+                  Notify Security of Food Order
+                </button>
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-200">
+                {data.foodDeliveries.length === 0 ? (
+                  <div className="p-8 text-center">
+                    <p className="text-sm text-slate-600">
+                      You have not submitted any outside food delivery notices yet.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setDeliveryModalOpen(true)}
+                      className="mt-3 px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg"
+                    >
+                      Register Food Order
+                    </button>
+                  </div>
+                ) : (
+                  data.foodDeliveries.map((order) => (
+                    <div
+                      key={order.id}
+                      className="p-5 flex flex-col sm:flex-row sm:items-start justify-between gap-4"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                          <span className="font-medium text-slate-800">{order.platform}</span>
+                          <span>·</span>
+                          <span className="font-mono">Ref {order.orderReference}</span>
+                          <span>·</span>
+                          <span className="font-mono">ETA {order.expectedTime}</span>
+                          <span>·</span>
+                          <span>{order.paymentMode}</span>
+                        </div>
+                        <h3 className="text-sm font-semibold text-slate-900">
+                          {order.restaurantName} — {order.itemsSummary}
+                        </h3>
+                        {order.deliveryInstructions && (
+                          <p className="text-xs text-slate-600">
+                            Instructions: {order.deliveryInstructions}
+                          </p>
+                        )}
+                        <div className="text-xs text-slate-500 pt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+                          {order.securityGuardName && (
+                            <span>
+                              Security Handler:{' '}
+                              <strong className="text-slate-800">{order.securityGuardName}</strong>
+                            </span>
+                          )}
+                          {order.gateReceivedAt && (
+                            <span className="font-mono">Gate Received: {order.gateReceivedAt}</span>
+                          )}
+                          {order.deliveredAt && (
+                            <span className="font-mono text-emerald-700 font-medium">
+                              Delivered to Room: {order.deliveredAt}
+                            </span>
+                          )}
+                        </div>
+                        {order.securityNotes && (
+                          <p className="text-xs text-emerald-700 pt-0.5">
+                            Security note: {order.securityNotes}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-3 shrink-0">
+                        <StatusText status={order.status} />
+                        {order.status === 'Ordered' && (
+                          <button
+                            type="button"
+                            onClick={() => handleCancelDelivery(order.id)}
+                            className="px-2.5 py-1 text-xs font-medium text-rose-700 border border-rose-200 hover:bg-rose-50 rounded-md whitespace-nowrap"
+                          >
+                            Cancel
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'lost-items' && (
+            <div className="space-y-4">
+              <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900 font-display">
+                    Room &amp; Hostel Lost Items
+                  </h2>
+                  <p className="text-xs text-slate-600 mt-1">
+                    Lost something from your room or hostel premises? Report it immediately so
+                    wardens and security can assist with recovery.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLostForm((prev) => ({
+                      ...prev,
+                      lastSeenLocation:
+                        prev.lastSeenLocation || (data.room ? `Room ${data.room.roomNumber}` : ''),
+                    }));
+                    setLostModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg whitespace-nowrap shrink-0"
+                >
+                  <PackageSearch className="w-4 h-4" />
+                  Report Lost Item
+                </button>
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-200">
+                {data.lostItems.length === 0 ? (
+                  <div className="p-8 text-center">
+                    <p className="text-sm text-slate-600">
+                      You have no lost item reports on file.
+                    </p>
+                  </div>
+                ) : (
+                  data.lostItems.map((item) => (
+                    <div
+                      key={item.id}
+                      className="p-5 flex flex-col sm:flex-row sm:items-start justify-between gap-4"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                          <span className="font-mono">#{item.id}</span>
+                          <span>·</span>
+                          <span className="font-medium text-slate-700">{item.category}</span>
+                          <span>·</span>
+                          <span className="font-mono">Lost {item.lostDate}</span>
+                          <span>·</span>
+                          <span>Last seen: {item.lastSeenLocation}</span>
+                        </div>
+                        <h3 className="text-sm font-semibold text-slate-900">{item.itemName}</h3>
+                        <p className="text-xs text-slate-600 leading-relaxed">{item.description}</p>
+                        {item.foundLocation && (
+                          <p className="text-xs text-emerald-700 font-medium pt-1">
+                            Found Location / Pickup: {item.foundLocation}
+                          </p>
+                        )}
+                        {item.wardenRemarks && (
+                          <p className="text-xs text-slate-600 pt-0.5">
+                            Warden / Security Update: {item.wardenRemarks}
+                          </p>
+                        )}
+                      </div>
+                      <div className="shrink-0">
+                        <StatusText status={item.status} />
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+
           {activeTab === 'fees' && (
             <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
               {data.payments.length === 0 ? (
@@ -371,9 +872,10 @@ export const StudentPortalPage: React.FC = () => {
                       <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-medium text-slate-500">
                         <th className="py-3 px-4">Reference</th>
                         <th className="py-3 px-4">Month</th>
-                        <th className="py-3 px-4 text-right">Amount</th>
-                        <th className="py-3 px-4">Method</th>
-                        <th className="py-3 px-4">Date</th>
+                        <th className="py-3 px-4 text-right">Total Fee</th>
+                        <th className="py-3 px-4 text-right">Amount Paid</th>
+                        <th className="py-3 px-4 text-right">Balance Due</th>
+                        <th className="py-3 px-4">Method &amp; Date</th>
                         <th className="py-3 px-4">Status</th>
                         <th className="py-3 px-4 text-right">Receipt</th>
                       </tr>
@@ -383,12 +885,26 @@ export const StudentPortalPage: React.FC = () => {
                         <tr key={p.id}>
                           <td className="py-3 px-4 font-mono text-xs">{p.transactionRef}</td>
                           <td className="py-3 px-4 font-mono text-xs">{p.billingMonth}</td>
-                          <td className="py-3 px-4 text-right font-mono text-xs font-semibold tabular-nums">
+                          <td className="py-3 px-4 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums">
                             {formatINR(p.amount)}
                           </td>
-                          <td className="py-3 px-4 text-xs text-slate-600">{p.paymentMethod}</td>
-                          <td className="py-3 px-4 font-mono text-xs text-slate-500">
-                            {p.paymentDate}
+                          <td className="py-3 px-4 text-right font-mono text-xs font-semibold text-emerald-700 tabular-nums">
+                            {formatINR(p.paidAmount)}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono text-xs font-semibold tabular-nums">
+                            <span
+                              className={
+                                p.balanceAmount > 0 ? 'text-amber-700' : 'text-slate-400'
+                              }
+                            >
+                              {formatINR(p.balanceAmount)}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-xs text-slate-600">
+                            <div>{p.paymentMethod}</div>
+                            <div className="font-mono text-[11px] text-slate-400">
+                              {p.paymentDate}
+                            </div>
                           </td>
                           <td className="py-3 px-4">
                             <StatusText status={p.status} />
@@ -664,11 +1180,29 @@ export const StudentPortalPage: React.FC = () => {
                 </dd>
               </div>
             </dl>
-            <div className="pt-4 border-t border-slate-200 flex items-center justify-between">
-              <span className="text-slate-600 font-medium">Amount</span>
-              <span className="font-mono text-xl font-semibold text-emerald-700 tabular-nums">
-                {formatINR(receiptTarget.amount)}
-              </span>
+            <div className="pt-4 border-t border-slate-200 space-y-2 text-sm">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-600">Total Hostel Fee</span>
+                <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                  {formatINR(receiptTarget.amount)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-600">Amount Paid</span>
+                <span className="font-mono text-lg font-semibold text-emerald-700 tabular-nums">
+                  {formatINR(receiptTarget.paidAmount)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+                <span className="text-slate-700 font-medium">Balance Remaining</span>
+                <span
+                  className={`font-mono font-semibold tabular-nums ${
+                    receiptTarget.balanceAmount > 0 ? 'text-amber-700' : 'text-slate-500'
+                  }`}
+                >
+                  {formatINR(receiptTarget.balanceAmount)}
+                </span>
+              </div>
             </div>
             <div className="pt-3 flex justify-end no-print">
               <button
@@ -681,6 +1215,337 @@ export const StudentPortalPage: React.FC = () => {
             </div>
           </div>
         )}
+      </Modal>
+      {/* Rate Meal Modal */}
+      <Modal
+        open={Boolean(ratingMeal)}
+        onClose={() => setRatingMeal(null)}
+        title={`Rate ${ratingMeal?.mealType ?? 'Meal'}`}
+        subtitle={
+          ratingMeal
+            ? `${ratingMeal.dayOfWeek} · ${ratingMeal.servingStart} – ${ratingMeal.servingEnd}`
+            : undefined
+        }
+        maxWidthClass="max-w-md"
+      >
+        {ratingMeal && (
+          <form onSubmit={handleSubmitRating} className="space-y-4">
+            <p className="text-xs text-slate-600 leading-relaxed">{ratingMeal.items}</p>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-2">
+                Select Star Rating
+              </label>
+              <div className="flex items-center gap-2">
+                {[1, 2, 3, 4, 5].map((star) => (
+                  <button
+                    key={star}
+                    type="button"
+                    onClick={() => setRatingStars(star)}
+                    className={`p-2 rounded-lg border transition-colors ${
+                      star <= ratingStars
+                        ? 'border-amber-300 bg-amber-50 text-amber-500'
+                        : 'border-slate-200 bg-white text-slate-300 hover:text-amber-400'
+                    }`}
+                    aria-label={`Rate ${star} out of 5 stars`}
+                  >
+                    <Star
+                      className={`w-6 h-6 ${star <= ratingStars ? 'fill-amber-400 text-amber-500' : ''}`}
+                    />
+                  </button>
+                ))}
+                <span className="ml-2 text-sm font-mono font-semibold text-slate-800">
+                  {ratingStars} / 5
+                </span>
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Feedback / Suggestions (Optional)
+              </label>
+              <textarea
+                rows={3}
+                value={ratingFeedback}
+                onChange={(e) => setRatingFeedback(e.target.value)}
+                placeholder="Share taste, freshness, hygiene, or portion feedback for the mess team..."
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+              />
+            </div>
+            <div className="pt-3 flex items-center justify-end gap-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setRatingMeal(null)}
+                className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={submittingRating}
+                className="px-4 py-2 text-sm font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 rounded-lg"
+              >
+                {submittingRating ? 'Submitting...' : 'Submit Rating'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* Report Lost Item Modal */}
+      <Modal
+        open={lostModalOpen}
+        onClose={() => setLostModalOpen(false)}
+        title="Report Lost Item from Room"
+        subtitle="Your room number is linked automatically so hostel staff and security can assist."
+      >
+        <form onSubmit={handleSubmitLostItem} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Item Name</label>
+              <input
+                type="text"
+                required
+                value={lostForm.itemName}
+                onChange={(e) => setLostForm({ ...lostForm, itemName: e.target.value })}
+                placeholder="e.g. Wrist Watch, Earbuds, ID Card"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Category</label>
+              <select
+                value={lostForm.category}
+                onChange={(e) =>
+                  setLostForm({ ...lostForm, category: e.target.value as LostItemCategory })
+                }
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+              >
+                {LOST_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Last Seen Location
+              </label>
+              <input
+                type="text"
+                required
+                value={lostForm.lastSeenLocation}
+                onChange={(e) => setLostForm({ ...lostForm, lastSeenLocation: e.target.value })}
+                placeholder="e.g. Room A-101 Desk / Laundry Area"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Date Lost</label>
+              <input
+                type="date"
+                required
+                value={lostForm.lostDate}
+                onChange={(e) => setLostForm({ ...lostForm, lostDate: e.target.value })}
+                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Description &amp; Identifying Details
+            </label>
+            <textarea
+              rows={3}
+              required
+              value={lostForm.description}
+              onChange={(e) => setLostForm({ ...lostForm, description: e.target.value })}
+              placeholder="Describe color, brand, unique marks, or approximate time noticed missing..."
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+            />
+          </div>
+          <div className="pt-3 flex items-center justify-end gap-3 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => setLostModalOpen(false)}
+              className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submittingLost}
+              className="px-4 py-2 text-sm font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 rounded-lg"
+            >
+              {submittingLost ? 'Reporting...' : 'Submit Lost Item Report'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Notify Security of Food Order Modal */}
+      <Modal
+        open={deliveryModalOpen}
+        onClose={() => setDeliveryModalOpen(false)}
+        title="Notify Security of Food Order"
+        subtitle={
+          data?.room
+            ? `Security will receive this order at the gate and deliver it to Room ${data.room.roomNumber} (${data.room.buildingBlock}).`
+            : 'Provide your order details so hostel security can verify and deliver it to your room.'
+        }
+      >
+        <form onSubmit={handleSubmitFoodDelivery} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Order Platform
+              </label>
+              <select
+                value={deliveryForm.platform}
+                onChange={(e) =>
+                  setDeliveryForm({
+                    ...deliveryForm,
+                    platform: e.target.value as FoodDeliveryPlatform,
+                  })
+                }
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+              >
+                {FOOD_PLATFORMS.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Restaurant / Store
+              </label>
+              <input
+                type="text"
+                required
+                value={deliveryForm.restaurantName}
+                onChange={(e) =>
+                  setDeliveryForm({ ...deliveryForm, restaurantName: e.target.value })
+                }
+                placeholder="e.g. Meghana Foods, Domino's"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Order ID / Last 4 Digits
+              </label>
+              <input
+                type="text"
+                required
+                value={deliveryForm.orderReference}
+                onChange={(e) =>
+                  setDeliveryForm({ ...deliveryForm, orderReference: e.target.value })
+                }
+                placeholder="e.g. 4821"
+                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Expected Arrival
+              </label>
+              <input
+                type="text"
+                required
+                value={deliveryForm.expectedTime}
+                onChange={(e) =>
+                  setDeliveryForm({ ...deliveryForm, expectedTime: e.target.value })
+                }
+                placeholder="e.g. 08:30 PM"
+                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Payment Mode</label>
+              <select
+                value={deliveryForm.paymentMode}
+                onChange={(e) =>
+                  setDeliveryForm({
+                    ...deliveryForm,
+                    paymentMode: e.target.value as 'Prepaid' | 'Cash on Delivery',
+                  })
+                }
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+              >
+                <option value="Prepaid">Prepaid</option>
+                <option value="Cash on Delivery">Cash on Delivery</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Food Items Summary
+            </label>
+            <input
+              type="text"
+              required
+              value={deliveryForm.itemsSummary}
+              onChange={(e) => setDeliveryForm({ ...deliveryForm, itemsSummary: e.target.value })}
+              placeholder="e.g. 1 Veg Pulao, 1 Paneer Roll"
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Delivery Partner Name / Phone (Optional)
+              </label>
+              <input
+                type="text"
+                value={deliveryForm.deliveryPersonContact}
+                onChange={(e) =>
+                  setDeliveryForm({ ...deliveryForm, deliveryPersonContact: e.target.value })
+                }
+                placeholder="Optional contact for gate check"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Security Instructions (Optional)
+              </label>
+              <input
+                type="text"
+                value={deliveryForm.deliveryInstructions}
+                onChange={(e) =>
+                  setDeliveryForm({ ...deliveryForm, deliveryInstructions: e.target.value })
+                }
+                placeholder="e.g. Please knock softly or leave at door"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+              />
+            </div>
+          </div>
+
+          <div className="pt-3 flex items-center justify-end gap-3 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => setDeliveryModalOpen(false)}
+              className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submittingDelivery}
+              className="px-4 py-2 text-sm font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 rounded-lg"
+            >
+              {submittingDelivery ? 'Sending to Security...' : 'Send Order Info to Security'}
+            </button>
+          </div>
+        </form>
       </Modal>
     </div>
   );

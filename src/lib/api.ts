@@ -1,5 +1,18 @@
 import axios from 'axios';
-import { auth } from './firebase.ts';
+
+let inMemoryAuthToken: string | null = null;
+
+export function setAuthToken(token: string | null): void {
+  inMemoryAuthToken = token;
+}
+
+export function getAuthToken(): string | null {
+  return inMemoryAuthToken;
+}
+
+export function clearAuthToken(): void {
+  inMemoryAuthToken = null;
+}
 
 export const api = axios.create({
   baseURL: '/api',
@@ -9,12 +22,10 @@ export const api = axios.create({
   timeout: 20000,
 });
 
-// Attach fresh Firebase ID token in memory on every request (never stored in localStorage)
-api.interceptors.request.use(async (config) => {
-  const currentUser = auth.currentUser;
-  if (currentUser) {
-    const token = await currentUser.getIdToken();
-    config.headers.Authorization = `Bearer ${token}`;
+// Attach server-issued Bearer session token held strictly in memory (never stored in localStorage/sessionStorage)
+api.interceptors.request.use((config) => {
+  if (inMemoryAuthToken) {
+    config.headers.Authorization = `Bearer ${inMemoryAuthToken}`;
   }
   return config;
 });

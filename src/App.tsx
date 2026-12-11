@@ -15,6 +15,9 @@ import { VisitorsPage } from './pages/admin/VisitorsPage.tsx';
 import { AttendancePage } from './pages/admin/AttendancePage.tsx';
 import { NoticesPage } from './pages/admin/NoticesPage.tsx';
 import { ReportsPage } from './pages/admin/ReportsPage.tsx';
+import { MessMenuPage } from './pages/admin/MessMenuPage.tsx';
+import { LostItemsPage } from './pages/admin/LostItemsPage.tsx';
+import { FoodDeliveriesPage } from './pages/admin/FoodDeliveriesPage.tsx';
 import { StudentPortalPage } from './pages/student/StudentPortalPage.tsx';
 
 const AdminRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -26,7 +29,7 @@ const AdminRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
 };
 
 const AppRoutes: React.FC = () => {
-  const { firebaseUser, profile, loading } = useAuth();
+  const { profile, loading } = useAuth();
 
   if (loading) {
     return (
@@ -37,7 +40,7 @@ const AppRoutes: React.FC = () => {
     );
   }
 
-  if (!firebaseUser || !profile) {
+  if (!profile) {
     return <LoginPage />;
   }
 
@@ -117,6 +120,30 @@ const AppRoutes: React.FC = () => {
           element={
             <AdminRoute>
               <NoticesPage />
+            </AdminRoute>
+          }
+        />
+        <Route
+          path="/mess-menu"
+          element={
+            <AdminRoute>
+              <MessMenuPage />
+            </AdminRoute>
+          }
+        />
+        <Route
+          path="/lost-items"
+          element={
+            <AdminRoute>
+              <LostItemsPage />
+            </AdminRoute>
+          }
+        />
+        <Route
+          path="/food-deliveries"
+          element={
+            <AdminRoute>
+              <FoodDeliveriesPage />
             </AdminRoute>
           }
         />

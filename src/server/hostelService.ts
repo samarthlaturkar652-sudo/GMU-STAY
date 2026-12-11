@@ -4,6 +4,10 @@ import {
   attendance,
   complaints,
   feePayments,
+  foodDeliveries,
+  lostItems,
+  mealRatings,
+  messMenuMeals,
   notices,
   roomAllocations,
   rooms,
@@ -32,28 +36,51 @@ function computeRoomStatus(
   return 'Partially Occupied';
 }
 
+function extractPgError(
+  error: unknown
+): { code?: string; constraint?: string; detail?: string } | null {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current && typeof current === 'object'; depth++) {
+    const candidate = current as {
+      code?: string;
+      constraint?: string;
+      detail?: string;
+      cause?: unknown;
+    };
+    if (typeof candidate.code === 'string') {
+      return candidate;
+    }
+    current = candidate.cause;
+  }
+  return null;
+}
+
 function wrapDbError(action: string, error: unknown): never {
   if (error instanceof BusinessError) {
     throw error;
   }
-  const pgErr = error as { code?: string; constraint?: string };
+  const pgErr = extractPgError(error);
   if (pgErr?.code === '23505') {
-    if (pgErr.constraint?.includes('usn')) {
+    const constraint = (pgErr.constraint || '').toLowerCase();
+    if (constraint.includes('usn')) {
       throw new BusinessError('A student with this USN / Registration Number already exists.', 409);
     }
-    if (pgErr.constraint?.includes('email')) {
+    if (constraint.includes('email')) {
       throw new BusinessError('A student with this email address already exists.', 409);
     }
-    if (pgErr.constraint?.includes('room_number')) {
+    if (constraint.includes('room_number')) {
       throw new BusinessError('A room with this room number already exists.', 409);
     }
-    if (pgErr.constraint?.includes('transaction_ref')) {
+    if (constraint.includes('transaction_ref')) {
       throw new BusinessError('A payment with this transaction reference already exists.', 409);
     }
-    throw new BusinessError('Duplicate record violates a unique constraint.', 409);
+    throw new BusinessError('A record with these unique details already exists.', 409);
   }
   if (pgErr?.code === '23503') {
     throw new BusinessError('Cannot complete operation because referenced records exist.', 409);
+  }
+  if (pgErr?.code === '22P02') {
+    throw new BusinessError('Invalid input format provided.', 400);
   }
   console.error(`Database error during ${action}:`, error);
   throw new Error(`Unable to ${action}. Please try again later.`, { cause: error });
@@ -186,36 +213,103 @@ export async function deleteRoom(id: number) {
   }
 }
 
+function getEffectivePaidAmount(row: {
+  amount: number;
+  paidAmount: number | null | undefined;
+  status: string;
+}): number {
+  const rawPaid = Number(row.paidAmount ?? 0);
+  if (rawPaid > 0) return Math.min(row.amount, rawPaid);
+  if (row.status === 'Paid') return row.amount;
+  return 0;
+}
+
+function resolvePaymentAmounts(
+  totalAmount: number,
+  paidAmountInput?: number,
+  requestedStatus?: string
+): { amount: number; paidAmount: number; balanceAmount: number; status: 'Paid' | 'Partial' | 'Pending' } {
+  if (!Number.isFinite(totalAmount) || totalAmount <= 0) {
+    throw new BusinessError('Total fee amount must be greater than zero.', 400);
+  }
+  let paidAmount: number;
+  if (paidAmountInput !== undefined) {
+    if (!Number.isFinite(paidAmountInput) || paidAmountInput < 0) {
+      throw new BusinessError('Amount paid cannot be negative.', 400);
+    }
+    if (paidAmountInput > totalAmount) {
+      throw new BusinessError('Amount paid cannot exceed the total fee amount.', 400);
+    }
+    paidAmount = Math.round(paidAmountInput);
+  } else if (requestedStatus === 'Paid') {
+    paidAmount = totalAmount;
+  } else {
+    paidAmount = 0;
+  }
+
+  const balanceAmount = Math.max(0, totalAmount - paidAmount);
+  const status: 'Paid' | 'Partial' | 'Pending' =
+    paidAmount >= totalAmount ? 'Paid' : paidAmount > 0 ? 'Partial' : 'Pending';
+
+  return { amount: totalAmount, paidAmount, balanceAmount, status };
+}
+
 // ---------- STUDENTS ----------
 export async function listStudents() {
   try {
-    const rows = await db
-      .select({
-        id: students.id,
-        userId: students.userId,
-        fullName: students.fullName,
-        usn: students.usn,
-        email: students.email,
-        phone: students.phone,
-        gender: students.gender,
-        department: students.department,
-        semester: students.semester,
-        guardianName: students.guardianName,
-        guardianPhone: students.guardianPhone,
-        address: students.address,
-        admissionDate: students.admissionDate,
-        roomId: students.roomId,
-        createdAt: students.createdAt,
-        roomNumber: rooms.roomNumber,
-        buildingBlock: rooms.buildingBlock,
-        roomType: rooms.roomType,
-        monthlyFee: rooms.monthlyFee,
-      })
-      .from(students)
-      .leftJoin(rooms, eq(students.roomId, rooms.id))
-      .orderBy(desc(students.createdAt));
+    const [rows, allFees] = await Promise.all([
+      db
+        .select({
+          id: students.id,
+          userId: students.userId,
+          fullName: students.fullName,
+          usn: students.usn,
+          email: students.email,
+          phone: students.phone,
+          gender: students.gender,
+          department: students.department,
+          semester: students.semester,
+          guardianName: students.guardianName,
+          guardianPhone: students.guardianPhone,
+          address: students.address,
+          admissionDate: students.admissionDate,
+          roomId: students.roomId,
+          createdAt: students.createdAt,
+          roomNumber: rooms.roomNumber,
+          buildingBlock: rooms.buildingBlock,
+          roomType: rooms.roomType,
+          monthlyFee: rooms.monthlyFee,
+        })
+        .from(students)
+        .leftJoin(rooms, eq(students.roomId, rooms.id))
+        .orderBy(desc(students.createdAt)),
+      db
+        .select({
+          studentId: feePayments.studentId,
+          amount: feePayments.amount,
+          paidAmount: feePayments.paidAmount,
+          status: feePayments.status,
+        })
+        .from(feePayments),
+    ]);
 
-    return rows;
+    const feeSummaryByStudent = new Map<number, { billed: number; paid: number }>();
+    for (const f of allFees) {
+      const current = feeSummaryByStudent.get(f.studentId) || { billed: 0, paid: 0 };
+      current.billed += f.amount;
+      current.paid += getEffectivePaidAmount(f);
+      feeSummaryByStudent.set(f.studentId, current);
+    }
+
+    return rows.map((row) => {
+      const summary = feeSummaryByStudent.get(row.id) || { billed: 0, paid: 0 };
+      return {
+        ...row,
+        totalFeeBilled: summary.billed,
+        totalFeePaid: summary.paid,
+        feeBalance: Math.max(0, summary.billed - summary.paid),
+      };
+    });
   } catch (error) {
     wrapDbError('fetch students', error);
   }
@@ -233,25 +327,56 @@ export async function createStudent(input: {
   guardianPhone: string;
   address: string;
   admissionDate: string;
+  initialFee?: {
+    totalFee: number;
+    paidAmount: number;
+    billingMonth?: string;
+    paymentMethod?: string;
+    notes?: string;
+  };
 }) {
   try {
-    const [created] = await db
-      .insert(students)
-      .values({
-        fullName: input.fullName.trim(),
-        usn: input.usn.trim().toUpperCase(),
-        email: input.email.trim().toLowerCase(),
-        phone: input.phone.trim(),
-        gender: input.gender,
-        department: input.department.trim(),
-        semester: input.semester,
-        guardianName: input.guardianName.trim(),
-        guardianPhone: input.guardianPhone.trim(),
-        address: input.address.trim(),
-        admissionDate: input.admissionDate,
-      })
-      .returning();
-    return created;
+    return await db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(students)
+        .values({
+          fullName: input.fullName.trim(),
+          usn: input.usn.trim().toUpperCase(),
+          email: input.email.trim().toLowerCase(),
+          phone: input.phone.trim(),
+          gender: input.gender,
+          department: input.department.trim(),
+          semester: input.semester,
+          guardianName: input.guardianName.trim(),
+          guardianPhone: input.guardianPhone.trim(),
+          address: input.address.trim(),
+          admissionDate: input.admissionDate,
+        })
+        .returning();
+
+      if (input.initialFee && input.initialFee.totalFee > 0) {
+        const resolved = resolvePaymentAmounts(
+          input.initialFee.totalFee,
+          input.initialFee.paidAmount
+        );
+        const billingMonth =
+          input.initialFee.billingMonth || input.admissionDate.slice(0, 7);
+        const ref = `TXN-${billingMonth.replace('-', '')}-${Date.now().toString().slice(-5)}`;
+        await tx.insert(feePayments).values({
+          studentId: created.id,
+          billingMonth,
+          amount: resolved.amount,
+          paidAmount: resolved.paidAmount,
+          paymentDate: input.admissionDate,
+          paymentMethod: input.initialFee.paymentMethod || 'UPI',
+          transactionRef: ref,
+          status: resolved.status,
+          notes: input.initialFee.notes?.trim() || 'Initial hostel fee recorded at admission',
+        });
+      }
+
+      return created;
+    });
   } catch (error) {
     wrapDbError('create student', error);
   }
@@ -514,7 +639,7 @@ export async function checkoutAllocation(allocationId: number, checkOutDate: str
 // ---------- FEES ----------
 export async function listFeePayments() {
   try {
-    return await db
+    const rows = await db
       .select({
         id: feePayments.id,
         studentId: feePayments.studentId,
@@ -523,6 +648,7 @@ export async function listFeePayments() {
         roomNumber: rooms.roomNumber,
         billingMonth: feePayments.billingMonth,
         amount: feePayments.amount,
+        paidAmount: feePayments.paidAmount,
         paymentDate: feePayments.paymentDate,
         paymentMethod: feePayments.paymentMethod,
         transactionRef: feePayments.transactionRef,
@@ -534,6 +660,15 @@ export async function listFeePayments() {
       .innerJoin(students, eq(feePayments.studentId, students.id))
       .leftJoin(rooms, eq(students.roomId, rooms.id))
       .orderBy(desc(feePayments.paymentDate), desc(feePayments.id));
+
+    return rows.map((row) => {
+      const paidAmount = getEffectivePaidAmount(row);
+      return {
+        ...row,
+        paidAmount,
+        balanceAmount: Math.max(0, row.amount - paidAmount),
+      };
+    });
   } catch (error) {
     wrapDbError('fetch fee payments', error);
   }
@@ -543,13 +678,15 @@ export async function createFeePayment(input: {
   studentId: number;
   billingMonth: string;
   amount: number;
+  paidAmount?: number;
   paymentDate: string;
   paymentMethod: string;
   transactionRef?: string;
-  status: string;
+  status?: string;
   notes?: string;
 }) {
   try {
+    const resolved = resolvePaymentAmounts(input.amount, input.paidAmount, input.status);
     const ref =
       input.transactionRef?.trim() ||
       `TXN-${input.billingMonth.replace('-', '')}-${Date.now().toString().slice(-5)}`;
@@ -558,15 +695,19 @@ export async function createFeePayment(input: {
       .values({
         studentId: input.studentId,
         billingMonth: input.billingMonth,
-        amount: input.amount,
+        amount: resolved.amount,
+        paidAmount: resolved.paidAmount,
         paymentDate: input.paymentDate,
         paymentMethod: input.paymentMethod,
         transactionRef: ref,
-        status: input.status,
+        status: resolved.status,
         notes: input.notes?.trim() || null,
       })
       .returning();
-    return created;
+    return {
+      ...created,
+      balanceAmount: Math.max(0, created.amount - created.paidAmount),
+    };
   } catch (error) {
     wrapDbError('record fee payment', error);
   }
@@ -574,23 +715,64 @@ export async function createFeePayment(input: {
 
 export async function updateFeePaymentStatus(
   id: number,
-  input: { status: string; paymentDate?: string; paymentMethod?: string; notes?: string }
+  input: {
+    status?: string;
+    amount?: number;
+    paidAmount?: number;
+    additionalPaidAmount?: number;
+    paymentDate?: string;
+    paymentMethod?: string;
+    notes?: string;
+  }
 ) {
   try {
+    const [existing] = await db
+      .select()
+      .from(feePayments)
+      .where(eq(feePayments.id, id))
+      .limit(1);
+    if (!existing) {
+      throw new BusinessError('Fee payment record not found.', 404);
+    }
+
+    const currentPaid = getEffectivePaidAmount(existing);
+    const nextAmount = input.amount !== undefined ? input.amount : existing.amount;
+
+    let desiredPaid: number | undefined = input.paidAmount;
+    if (input.additionalPaidAmount !== undefined) {
+      if (input.additionalPaidAmount < 0) {
+        throw new BusinessError('Additional paid amount cannot be negative.', 400);
+      }
+      desiredPaid = currentPaid + input.additionalPaidAmount;
+    } else if (desiredPaid === undefined) {
+      if (input.status === 'Paid') {
+        desiredPaid = nextAmount;
+      } else if (input.status === 'Pending') {
+        desiredPaid = 0;
+      } else {
+        desiredPaid = currentPaid;
+      }
+    }
+
+    const resolved = resolvePaymentAmounts(nextAmount, desiredPaid, input.status);
+
     const [updated] = await db
       .update(feePayments)
       .set({
-        status: input.status,
+        amount: resolved.amount,
+        paidAmount: resolved.paidAmount,
+        status: resolved.status,
         ...(input.paymentDate ? { paymentDate: input.paymentDate } : {}),
         ...(input.paymentMethod ? { paymentMethod: input.paymentMethod } : {}),
-        ...(input.notes !== undefined ? { notes: input.notes } : {}),
+        ...(input.notes !== undefined ? { notes: input.notes?.trim() || null } : {}),
       })
       .where(eq(feePayments.id, id))
       .returning();
-    if (!updated) {
-      throw new BusinessError('Fee payment record not found.', 404);
-    }
-    return updated;
+
+    return {
+      ...updated,
+      balanceAmount: Math.max(0, updated.amount - updated.paidAmount),
+    };
   } catch (error) {
     wrapDbError('update fee payment', error);
   }
@@ -868,6 +1050,517 @@ export async function deleteNotice(id: number) {
   }
 }
 
+// ---------- MESS MENU & FOOD RATINGS ----------
+const DAY_ORDER: Record<string, number> = {
+  Monday: 1,
+  Tuesday: 2,
+  Wednesday: 3,
+  Thursday: 4,
+  Friday: 5,
+  Saturday: 6,
+  Sunday: 7,
+};
+
+const MEAL_ORDER: Record<string, number> = {
+  Breakfast: 1,
+  Lunch: 2,
+  'Evening Snacks': 3,
+  Dinner: 4,
+};
+
+export async function listMessMenuMeals(studentIdForMyRating?: number | null) {
+  try {
+    const [meals, allRatings] = await Promise.all([
+      db.select().from(messMenuMeals),
+      db.select().from(mealRatings).orderBy(desc(mealRatings.createdAt)),
+    ]);
+
+    const ratingStats = new Map<number, { sum: number; count: number }>();
+    const myRatingMap = new Map<
+      number,
+      { id: number; rating: number; feedback: string | null; ratingDate: string }
+    >();
+
+    for (const r of allRatings) {
+      const current = ratingStats.get(r.mealId) || { sum: 0, count: 0 };
+      current.sum += r.rating;
+      current.count += 1;
+      ratingStats.set(r.mealId, current);
+
+      if (studentIdForMyRating && r.studentId === studentIdForMyRating && !myRatingMap.has(r.mealId)) {
+        myRatingMap.set(r.mealId, {
+          id: r.id,
+          rating: r.rating,
+          feedback: r.feedback,
+          ratingDate: r.ratingDate,
+        });
+      }
+    }
+
+    return meals
+      .map((m) => {
+        const stat = ratingStats.get(m.id);
+        const averageRating = stat && stat.count > 0 ? Math.round((stat.sum / stat.count) * 10) / 10 : 0;
+        return {
+          ...m,
+          averageRating,
+          ratingCount: stat?.count ?? 0,
+          myRating: myRatingMap.get(m.id) ?? null,
+        };
+      })
+      .sort((a, b) => {
+        const dayDiff = (DAY_ORDER[a.dayOfWeek] ?? 99) - (DAY_ORDER[b.dayOfWeek] ?? 99);
+        if (dayDiff !== 0) return dayDiff;
+        return (MEAL_ORDER[a.mealType] ?? 99) - (MEAL_ORDER[b.mealType] ?? 99);
+      });
+  } catch (error) {
+    wrapDbError('fetch mess menu', error);
+  }
+}
+
+export async function createMessMenuMeal(input: {
+  dayOfWeek: string;
+  mealType: string;
+  items: string;
+  servingStart: string;
+  servingEnd: string;
+  dietaryNote?: string | null;
+  specialNote?: string | null;
+}) {
+  try {
+    const [created] = await db
+      .insert(messMenuMeals)
+      .values({
+        dayOfWeek: input.dayOfWeek,
+        mealType: input.mealType,
+        items: input.items.trim(),
+        servingStart: input.servingStart.trim(),
+        servingEnd: input.servingEnd.trim(),
+        dietaryNote: input.dietaryNote?.trim() || null,
+        specialNote: input.specialNote?.trim() || null,
+        updatedAt: new Date(),
+      })
+      .returning();
+    return { ...created, averageRating: 0, ratingCount: 0, myRating: null };
+  } catch (error) {
+    wrapDbError('create mess menu meal', error);
+  }
+}
+
+export async function updateMessMenuMeal(
+  id: number,
+  input: {
+    dayOfWeek: string;
+    mealType: string;
+    items: string;
+    servingStart: string;
+    servingEnd: string;
+    dietaryNote?: string | null;
+    specialNote?: string | null;
+  }
+) {
+  try {
+    const [updated] = await db
+      .update(messMenuMeals)
+      .set({
+        dayOfWeek: input.dayOfWeek,
+        mealType: input.mealType,
+        items: input.items.trim(),
+        servingStart: input.servingStart.trim(),
+        servingEnd: input.servingEnd.trim(),
+        dietaryNote: input.dietaryNote?.trim() || null,
+        specialNote: input.specialNote?.trim() || null,
+        updatedAt: new Date(),
+      })
+      .where(eq(messMenuMeals.id, id))
+      .returning();
+    if (!updated) {
+      throw new BusinessError('Mess menu meal not found.', 404);
+    }
+    return updated;
+  } catch (error) {
+    wrapDbError('update mess menu meal', error);
+  }
+}
+
+export async function deleteMessMenuMeal(id: number) {
+  try {
+    await db.delete(messMenuMeals).where(eq(messMenuMeals.id, id));
+    return { deleted: true };
+  } catch (error) {
+    wrapDbError('delete mess menu meal', error);
+  }
+}
+
+export async function listMealRatings() {
+  try {
+    return await db
+      .select({
+        id: mealRatings.id,
+        mealId: mealRatings.mealId,
+        dayOfWeek: messMenuMeals.dayOfWeek,
+        mealType: messMenuMeals.mealType,
+        items: messMenuMeals.items,
+        studentId: mealRatings.studentId,
+        studentName: students.fullName,
+        studentUsn: students.usn,
+        roomNumber: rooms.roomNumber,
+        ratingDate: mealRatings.ratingDate,
+        rating: mealRatings.rating,
+        feedback: mealRatings.feedback,
+        createdAt: mealRatings.createdAt,
+      })
+      .from(mealRatings)
+      .innerJoin(messMenuMeals, eq(mealRatings.mealId, messMenuMeals.id))
+      .innerJoin(students, eq(mealRatings.studentId, students.id))
+      .leftJoin(rooms, eq(students.roomId, rooms.id))
+      .orderBy(desc(mealRatings.createdAt));
+  } catch (error) {
+    wrapDbError('fetch meal ratings', error);
+  }
+}
+
+export async function submitMealRating(input: {
+  mealId: number;
+  studentId: number;
+  rating: number;
+  feedback?: string | null;
+  ratingDate: string;
+}) {
+  try {
+    const [meal] = await db
+      .select({ id: messMenuMeals.id })
+      .from(messMenuMeals)
+      .where(eq(messMenuMeals.id, input.mealId))
+      .limit(1);
+    if (!meal) {
+      throw new BusinessError('Selected meal was not found.', 404);
+    }
+
+    const existing = await db
+      .select({ id: mealRatings.id })
+      .from(mealRatings)
+      .where(
+        and(
+          eq(mealRatings.mealId, input.mealId),
+          eq(mealRatings.studentId, input.studentId),
+          eq(mealRatings.ratingDate, input.ratingDate)
+        )
+      )
+      .limit(1);
+
+    if (existing[0]) {
+      const [updated] = await db
+        .update(mealRatings)
+        .set({
+          rating: input.rating,
+          feedback: input.feedback?.trim() || null,
+        })
+        .where(eq(mealRatings.id, existing[0].id))
+        .returning();
+      return updated;
+    }
+
+    const [created] = await db
+      .insert(mealRatings)
+      .values({
+        mealId: input.mealId,
+        studentId: input.studentId,
+        ratingDate: input.ratingDate,
+        rating: input.rating,
+        feedback: input.feedback?.trim() || null,
+      })
+      .returning();
+    return created;
+  } catch (error) {
+    wrapDbError('submit meal rating', error);
+  }
+}
+
+// ---------- LOST ITEMS (ROOM / HOSTEL LOST & FOUND) ----------
+export async function listLostItems(studentIdFilter?: number) {
+  try {
+    const baseQuery = db
+      .select({
+        id: lostItems.id,
+        studentId: lostItems.studentId,
+        studentName: students.fullName,
+        studentUsn: students.usn,
+        roomId: lostItems.roomId,
+        roomNumber: rooms.roomNumber,
+        itemName: lostItems.itemName,
+        category: lostItems.category,
+        description: lostItems.description,
+        lastSeenLocation: lostItems.lastSeenLocation,
+        lostDate: lostItems.lostDate,
+        status: lostItems.status,
+        foundLocation: lostItems.foundLocation,
+        wardenRemarks: lostItems.wardenRemarks,
+        createdAt: lostItems.createdAt,
+        updatedAt: lostItems.updatedAt,
+      })
+      .from(lostItems)
+      .innerJoin(students, eq(lostItems.studentId, students.id))
+      .leftJoin(rooms, eq(lostItems.roomId, rooms.id));
+
+    if (studentIdFilter !== undefined) {
+      return await baseQuery
+        .where(eq(lostItems.studentId, studentIdFilter))
+        .orderBy(desc(lostItems.createdAt));
+    }
+    return await baseQuery.orderBy(desc(lostItems.createdAt));
+  } catch (error) {
+    wrapDbError('fetch lost items', error);
+  }
+}
+
+export async function createLostItem(input: {
+  studentId: number;
+  itemName: string;
+  category: string;
+  description: string;
+  lastSeenLocation: string;
+  lostDate: string;
+}) {
+  try {
+    const [student] = await db
+      .select({ id: students.id, roomId: students.roomId })
+      .from(students)
+      .where(eq(students.id, input.studentId))
+      .limit(1);
+    if (!student) {
+      throw new BusinessError('Student profile not found.', 404);
+    }
+
+    const [created] = await db
+      .insert(lostItems)
+      .values({
+        studentId: student.id,
+        roomId: student.roomId,
+        itemName: input.itemName.trim(),
+        category: input.category,
+        description: input.description.trim(),
+        lastSeenLocation: input.lastSeenLocation.trim(),
+        lostDate: input.lostDate,
+        status: 'Reported',
+      })
+      .returning();
+    return created;
+  } catch (error) {
+    wrapDbError('report lost item', error);
+  }
+}
+
+export async function updateLostItem(
+  id: number,
+  input: {
+    status: string;
+    foundLocation?: string | null;
+    wardenRemarks?: string | null;
+  }
+) {
+  try {
+    const [updated] = await db
+      .update(lostItems)
+      .set({
+        status: input.status,
+        foundLocation: input.foundLocation?.trim() || null,
+        wardenRemarks: input.wardenRemarks?.trim() || null,
+        updatedAt: new Date(),
+      })
+      .where(eq(lostItems.id, id))
+      .returning();
+    if (!updated) {
+      throw new BusinessError('Lost item report not found.', 404);
+    }
+    return updated;
+  } catch (error) {
+    wrapDbError('update lost item report', error);
+  }
+}
+
+// ---------- FOOD DELIVERIES (SECURITY GATE TO ROOM DELIVERY) ----------
+export async function listFoodDeliveries(studentIdFilter?: number) {
+  try {
+    const baseQuery = db
+      .select({
+        id: foodDeliveries.id,
+        studentId: foodDeliveries.studentId,
+        studentName: students.fullName,
+        studentUsn: students.usn,
+        studentPhone: students.phone,
+        roomId: foodDeliveries.roomId,
+        roomNumber: rooms.roomNumber,
+        buildingBlock: rooms.buildingBlock,
+        platform: foodDeliveries.platform,
+        restaurantName: foodDeliveries.restaurantName,
+        orderReference: foodDeliveries.orderReference,
+        itemsSummary: foodDeliveries.itemsSummary,
+        expectedTime: foodDeliveries.expectedTime,
+        deliveryPersonContact: foodDeliveries.deliveryPersonContact,
+        paymentMode: foodDeliveries.paymentMode,
+        deliveryInstructions: foodDeliveries.deliveryInstructions,
+        status: foodDeliveries.status,
+        securityGuardName: foodDeliveries.securityGuardName,
+        gateReceivedAt: foodDeliveries.gateReceivedAt,
+        deliveredAt: foodDeliveries.deliveredAt,
+        securityNotes: foodDeliveries.securityNotes,
+        createdAt: foodDeliveries.createdAt,
+        updatedAt: foodDeliveries.updatedAt,
+      })
+      .from(foodDeliveries)
+      .innerJoin(students, eq(foodDeliveries.studentId, students.id))
+      .leftJoin(rooms, eq(foodDeliveries.roomId, rooms.id));
+
+    if (studentIdFilter !== undefined) {
+      return await baseQuery
+        .where(eq(foodDeliveries.studentId, studentIdFilter))
+        .orderBy(desc(foodDeliveries.createdAt));
+    }
+    return await baseQuery.orderBy(desc(foodDeliveries.createdAt));
+  } catch (error) {
+    wrapDbError('fetch food deliveries', error);
+  }
+}
+
+export async function createFoodDelivery(input: {
+  studentId: number;
+  platform: string;
+  restaurantName: string;
+  orderReference: string;
+  itemsSummary: string;
+  expectedTime: string;
+  deliveryPersonContact?: string | null;
+  paymentMode: string;
+  deliveryInstructions?: string | null;
+}) {
+  try {
+    const [student] = await db
+      .select({ id: students.id, roomId: students.roomId })
+      .from(students)
+      .where(eq(students.id, input.studentId))
+      .limit(1);
+    if (!student) {
+      throw new BusinessError('Student profile not found.', 404);
+    }
+
+    const [created] = await db
+      .insert(foodDeliveries)
+      .values({
+        studentId: student.id,
+        roomId: student.roomId,
+        platform: input.platform,
+        restaurantName: input.restaurantName.trim(),
+        orderReference: input.orderReference.trim(),
+        itemsSummary: input.itemsSummary.trim(),
+        expectedTime: input.expectedTime.trim(),
+        deliveryPersonContact: input.deliveryPersonContact?.trim() || null,
+        paymentMode: input.paymentMode,
+        deliveryInstructions: input.deliveryInstructions?.trim() || null,
+        status: 'Ordered',
+      })
+      .returning();
+    return created;
+  } catch (error) {
+    wrapDbError('log food delivery order', error);
+  }
+}
+
+export async function updateFoodDelivery(
+  id: number,
+  input: {
+    status: string;
+    securityGuardName?: string | null;
+    gateReceivedAt?: string | null;
+    deliveredAt?: string | null;
+    securityNotes?: string | null;
+  }
+) {
+  try {
+    const [existing] = await db
+      .select()
+      .from(foodDeliveries)
+      .where(eq(foodDeliveries.id, id))
+      .limit(1);
+    if (!existing) {
+      throw new BusinessError('Food delivery entry not found.', 404);
+    }
+
+    const nowTime = new Date().toLocaleTimeString('en-IN', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+
+    const resolvedGateTime =
+      input.gateReceivedAt !== undefined
+        ? input.gateReceivedAt?.trim() || null
+        : existing.gateReceivedAt ||
+          (input.status === 'Arrived at Gate' ||
+          input.status === 'Out for Room Delivery' ||
+          input.status === 'Delivered to Room'
+            ? nowTime
+            : null);
+
+    const resolvedDeliveredTime =
+      input.deliveredAt !== undefined
+        ? input.deliveredAt?.trim() || null
+        : input.status === 'Delivered to Room'
+          ? existing.deliveredAt || nowTime
+          : existing.deliveredAt;
+
+    const [updated] = await db
+      .update(foodDeliveries)
+      .set({
+        status: input.status,
+        securityGuardName:
+          input.securityGuardName !== undefined
+            ? input.securityGuardName?.trim() || null
+            : existing.securityGuardName,
+        gateReceivedAt: resolvedGateTime,
+        deliveredAt: resolvedDeliveredTime,
+        securityNotes:
+          input.securityNotes !== undefined
+            ? input.securityNotes?.trim() || null
+            : existing.securityNotes,
+        updatedAt: new Date(),
+      })
+      .where(eq(foodDeliveries.id, id))
+      .returning();
+
+    return updated;
+  } catch (error) {
+    wrapDbError('update food delivery status', error);
+  }
+}
+
+export async function cancelOwnFoodDelivery(id: number, studentId: number) {
+  try {
+    const [existing] = await db
+      .select()
+      .from(foodDeliveries)
+      .where(and(eq(foodDeliveries.id, id), eq(foodDeliveries.studentId, studentId)))
+      .limit(1);
+    if (!existing) {
+      throw new BusinessError('Food delivery order not found.', 404);
+    }
+    if (existing.status !== 'Ordered') {
+      throw new BusinessError(
+        'This order has already been handled by security and can no longer be cancelled here.',
+        409
+      );
+    }
+    const [updated] = await db
+      .update(foodDeliveries)
+      .set({ status: 'Cancelled', updatedAt: new Date() })
+      .where(eq(foodDeliveries.id, id))
+      .returning();
+    return updated;
+  } catch (error) {
+    wrapDbError('cancel food delivery order', error);
+  }
+}
+
 // ---------- DASHBOARD AGGREGATION ----------
 export async function getAdminDashboardSummary() {
   try {
@@ -886,12 +1579,8 @@ export async function getAdminDashboardSummary() {
     const totalCapacity = allRooms.reduce((sum, r) => sum + r.totalCapacity, 0);
     const occupiedBeds = allRooms.reduce((sum, r) => sum + r.occupiedBeds, 0);
 
-    const totalFeeCollected = allPayments
-      .filter((p) => p.status === 'Paid')
-      .reduce((sum, p) => sum + p.amount, 0);
-    const pendingFees = allPayments
-      .filter((p) => p.status === 'Pending' || p.status === 'Partial')
-      .reduce((sum, p) => sum + p.amount, 0);
+    const totalFeeCollected = allPayments.reduce((sum, p) => sum + p.paidAmount, 0);
+    const pendingFees = allPayments.reduce((sum, p) => sum + p.balanceAmount, 0);
     const activeComplaints = allComplaints.filter((c) => c.status !== 'Resolved').length;
 
     const todayStr = new Date().toISOString().slice(0, 10);
@@ -922,11 +1611,8 @@ export async function getAdminDashboardSummary() {
         collected: 0,
         pending: 0,
       };
-      if (p.status === 'Paid') {
-        current.collected += p.amount;
-      } else {
-        current.pending += p.amount;
-      }
+      current.collected += p.paidAmount;
+      current.pending += p.balanceAmount;
       monthMap.set(p.billingMonth, current);
     }
 
@@ -959,8 +1645,10 @@ export async function getAdminDashboardSummary() {
 
 export async function getStudentPortalSummary(targetStudentId: number | null, isAdmin: boolean) {
   try {
-    const allNotices = await listNotices();
-    const allStudentsList = isAdmin ? await listStudents() : [];
+    const [allNotices, allStudentsList] = await Promise.all([
+      listNotices(),
+      isAdmin ? listStudents() : Promise.resolve([]),
+    ]);
     const availablePreviewStudents = isAdmin
       ? allStudentsList.map((s) => ({ id: s.id, fullName: s.fullName, usn: s.usn }))
       : undefined;
@@ -968,14 +1656,18 @@ export async function getStudentPortalSummary(targetStudentId: number | null, is
     const resolvedId = targetStudentId ?? (isAdmin && allStudentsList[0] ? allStudentsList[0].id : null);
 
     if (!resolvedId) {
+      const messMenu = await listMessMenuMeals(null);
       return {
         student: null,
         room: null,
         payments: [],
-        feeSummary: { totalPaid: 0, pendingAmount: 0, monthlyFee: 0 },
+        feeSummary: { totalBilled: 0, totalPaid: 0, pendingAmount: 0, monthlyFee: 0 },
         complaints: [],
         notices: allNotices,
         attendance: [],
+        messMenu,
+        lostItems: [],
+        foodDeliveries: [],
         availablePreviewStudents,
       };
     }
@@ -1009,14 +1701,18 @@ export async function getStudentPortalSummary(targetStudentId: number | null, is
 
     const student = studentRows[0] || null;
     if (!student) {
+      const messMenu = await listMessMenuMeals(null);
       return {
         student: null,
         room: null,
         payments: [],
-        feeSummary: { totalPaid: 0, pendingAmount: 0, monthlyFee: 0 },
+        feeSummary: { totalBilled: 0, totalPaid: 0, pendingAmount: 0, monthlyFee: 0 },
         complaints: [],
         notices: allNotices,
         attendance: [],
+        messMenu,
+        lostItems: [],
+        foodDeliveries: [],
         availablePreviewStudents,
       };
     }
@@ -1036,7 +1732,14 @@ export async function getStudentPortalSummary(targetStudentId: number | null, is
       }
     }
 
-    const [studentPayments, studentComplaints, studentAttendance] = await Promise.all([
+    const [
+      rawStudentPayments,
+      studentComplaints,
+      studentAttendance,
+      messMenu,
+      studentLostItems,
+      studentFoodDeliveries,
+    ] = await Promise.all([
       db
         .select({
           id: feePayments.id,
@@ -1046,6 +1749,7 @@ export async function getStudentPortalSummary(targetStudentId: number | null, is
           roomNumber: rooms.roomNumber,
           billingMonth: feePayments.billingMonth,
           amount: feePayments.amount,
+          paidAmount: feePayments.paidAmount,
           paymentDate: feePayments.paymentDate,
           paymentMethod: feePayments.paymentMethod,
           transactionRef: feePayments.transactionRef,
@@ -1057,23 +1761,38 @@ export async function getStudentPortalSummary(targetStudentId: number | null, is
         .innerJoin(students, eq(feePayments.studentId, students.id))
         .leftJoin(rooms, eq(students.roomId, rooms.id))
         .where(eq(feePayments.studentId, student.id))
-        .orderBy(desc(feePayments.paymentDate)),
+        .orderBy(desc(feePayments.paymentDate), desc(feePayments.id)),
       listComplaints(student.id),
       listAttendance(student.id),
+      listMessMenuMeals(student.id),
+      listLostItems(student.id),
+      listFoodDeliveries(student.id),
     ]);
 
-    const totalPaid = studentPayments
-      .filter((p) => p.status === 'Paid')
-      .reduce((sum, p) => sum + p.amount, 0);
-    const pendingAmount = studentPayments
-      .filter((p) => p.status !== 'Paid')
-      .reduce((sum, p) => sum + p.amount, 0);
+    const studentPayments = rawStudentPayments.map((row) => {
+      const paidAmount = getEffectivePaidAmount(row);
+      return {
+        ...row,
+        paidAmount,
+        balanceAmount: Math.max(0, row.amount - paidAmount),
+      };
+    });
+
+    const totalBilled = studentPayments.reduce((sum, p) => sum + p.amount, 0);
+    const totalPaid = studentPayments.reduce((sum, p) => sum + p.paidAmount, 0);
+    const pendingAmount = studentPayments.reduce((sum, p) => sum + p.balanceAmount, 0);
 
     return {
-      student,
+      student: {
+        ...student,
+        totalFeeBilled: totalBilled,
+        totalFeePaid: totalPaid,
+        feeBalance: pendingAmount,
+      },
       room: roomData,
       payments: studentPayments,
       feeSummary: {
+        totalBilled,
         totalPaid,
         pendingAmount,
         monthlyFee: roomData?.monthlyFee ?? 0,
@@ -1081,6 +1800,9 @@ export async function getStudentPortalSummary(targetStudentId: number | null, is
       complaints: studentComplaints,
       notices: allNotices,
       attendance: studentAttendance,
+      messMenu,
+      lostItems: studentLostItems,
+      foodDeliveries: studentFoodDeliveries,
       availablePreviewStudents,
     };
   } catch (error) {

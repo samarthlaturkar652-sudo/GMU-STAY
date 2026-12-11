@@ -81,7 +81,20 @@ export const ReportsPage: React.FC = () => {
     if (activeTab === 'students') {
       downloadCsv(
         `student-report-${stamp}.csv`,
-        ['ID', 'Full Name', 'USN', 'Email', 'Phone', 'Department', 'Semester', 'Room', 'Admission Date'],
+        [
+          'ID',
+          'Full Name',
+          'USN',
+          'Email',
+          'Phone',
+          'Department',
+          'Semester',
+          'Room',
+          'Total Fee',
+          'Amount Paid',
+          'Balance Due',
+          'Admission Date',
+        ],
         students.map((s) => [
           s.id,
           s.fullName,
@@ -91,6 +104,9 @@ export const ReportsPage: React.FC = () => {
           s.department,
           s.semester,
           s.roomNumber || 'Unassigned',
+          s.totalFeeBilled ?? 0,
+          s.totalFeePaid ?? 0,
+          s.feeBalance ?? 0,
           s.admissionDate,
         ])
       );
@@ -113,13 +129,15 @@ export const ReportsPage: React.FC = () => {
     } else if (activeTab === 'fees') {
       downloadCsv(
         `fee-collection-report-${stamp}.csv`,
-        ['Ref', 'Student', 'USN', 'Month', 'Amount', 'Method', 'Date', 'Status'],
+        ['Ref', 'Student', 'USN', 'Month', 'Total Fee', 'Amount Paid', 'Balance Due', 'Method', 'Date', 'Status'],
         fees.map((f) => [
           f.transactionRef,
           f.studentName,
           f.studentUsn,
           f.billingMonth,
           f.amount,
+          f.paidAmount,
+          f.balanceAmount,
           f.paymentMethod,
           f.paymentDate,
           f.status,
@@ -128,7 +146,7 @@ export const ReportsPage: React.FC = () => {
     } else if (activeTab === 'pending_fees') {
       downloadCsv(
         `pending-payments-report-${stamp}.csv`,
-        ['Ref', 'Student', 'USN', 'Room', 'Month', 'Due Amount', 'Status'],
+        ['Ref', 'Student', 'USN', 'Room', 'Month', 'Total Fee', 'Amount Paid', 'Balance Due', 'Status'],
         pendingPayments.map((f) => [
           f.transactionRef,
           f.studentName,
@@ -136,6 +154,8 @@ export const ReportsPage: React.FC = () => {
           f.roomNumber || 'Unassigned',
           f.billingMonth,
           f.amount,
+          f.paidAmount,
+          f.balanceAmount,
           f.status,
         ])
       );
@@ -224,9 +244,10 @@ export const ReportsPage: React.FC = () => {
                     <th className="py-3 px-4">USN</th>
                     <th className="py-3 px-4">Student Name</th>
                     <th className="py-3 px-4">Department</th>
-                    <th className="py-3 px-4">Sem</th>
                     <th className="py-3 px-4">Room</th>
-                    <th className="py-3 px-4">Guardian Contact</th>
+                    <th className="py-3 px-4 text-right">Total Fee</th>
+                    <th className="py-3 px-4 text-right">Paid</th>
+                    <th className="py-3 px-4 text-right">Balance Due</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
@@ -234,13 +255,20 @@ export const ReportsPage: React.FC = () => {
                     <tr key={s.id}>
                       <td className="py-3 px-4 font-mono text-xs">{s.usn}</td>
                       <td className="py-3 px-4 font-medium text-slate-900">{s.fullName}</td>
-                      <td className="py-3 px-4 text-xs text-slate-600">{s.department}</td>
-                      <td className="py-3 px-4 font-mono text-xs tabular-nums">{s.semester}</td>
+                      <td className="py-3 px-4 text-xs text-slate-600">
+                        {s.department} · Sem {s.semester}
+                      </td>
                       <td className="py-3 px-4 font-mono text-xs">
                         {s.roomNumber || 'Unassigned'}
                       </td>
-                      <td className="py-3 px-4 text-xs text-slate-600">
-                        {s.guardianName} ({s.guardianPhone})
+                      <td className="py-3 px-4 text-right font-mono text-xs tabular-nums">
+                        {formatINR(s.totalFeeBilled ?? 0)}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono text-xs font-semibold text-emerald-700 tabular-nums">
+                        {formatINR(s.totalFeePaid ?? 0)}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono text-xs font-semibold text-amber-700 tabular-nums">
+                        {formatINR(s.feeBalance ?? 0)}
                       </td>
                     </tr>
                   ))}
@@ -296,9 +324,10 @@ export const ReportsPage: React.FC = () => {
                     <th className="py-3 px-4">Transaction Ref</th>
                     <th className="py-3 px-4">Student</th>
                     <th className="py-3 px-4">Month</th>
-                    <th className="py-3 px-4 text-right">Amount</th>
-                    <th className="py-3 px-4">Method</th>
-                    <th className="py-3 px-4">Date</th>
+                    <th className="py-3 px-4 text-right">Total Fee</th>
+                    <th className="py-3 px-4 text-right">Paid</th>
+                    <th className="py-3 px-4 text-right">Balance Due</th>
+                    <th className="py-3 px-4">Method &amp; Date</th>
                     <th className="py-3 px-4">Status</th>
                   </tr>
                 </thead>
@@ -314,9 +343,14 @@ export const ReportsPage: React.FC = () => {
                       <td className="py-3 px-4 text-right font-mono text-xs font-semibold tabular-nums">
                         {formatINR(f.amount)}
                       </td>
-                      <td className="py-3 px-4 text-xs text-slate-600">{f.paymentMethod}</td>
-                      <td className="py-3 px-4 font-mono text-xs text-slate-500">
-                        {f.paymentDate}
+                      <td className="py-3 px-4 text-right font-mono text-xs font-semibold text-emerald-700 tabular-nums">
+                        {formatINR(f.paidAmount)}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono text-xs font-semibold text-amber-700 tabular-nums">
+                        {formatINR(f.balanceAmount)}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-600">
+                        {f.paymentMethod} · <span className="font-mono">{f.paymentDate}</span>
                       </td>
                       <td className="py-3 px-4">
                         <StatusText status={f.status} />

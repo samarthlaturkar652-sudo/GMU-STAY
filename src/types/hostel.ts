@@ -42,6 +42,9 @@ export interface Student {
   buildingBlock?: string | null;
   roomType?: string | null;
   monthlyFee?: number | null;
+  totalFeeBilled?: number;
+  totalFeePaid?: number;
+  feeBalance?: number;
   createdAt: string;
 }
 
@@ -68,6 +71,8 @@ export interface FeePayment {
   roomNumber: string | null;
   billingMonth: string;
   amount: number;
+  paidAmount: number;
+  balanceAmount: number;
   paymentDate: string;
   paymentMethod: 'UPI' | 'Net Banking' | 'Debit/Credit Card' | 'Cash' | 'Bank Transfer';
   transactionRef: string;
@@ -170,11 +175,130 @@ export interface AdminDashboardData {
   recentComplaints: Complaint[];
 }
 
+export type DayOfWeek =
+  | 'Monday'
+  | 'Tuesday'
+  | 'Wednesday'
+  | 'Thursday'
+  | 'Friday'
+  | 'Saturday'
+  | 'Sunday';
+
+export type MealType = 'Breakfast' | 'Lunch' | 'Evening Snacks' | 'Dinner';
+
+export interface MessMenuMeal {
+  id: number;
+  dayOfWeek: DayOfWeek;
+  mealType: MealType;
+  items: string;
+  servingStart: string;
+  servingEnd: string;
+  dietaryNote: string | null;
+  specialNote: string | null;
+  averageRating: number;
+  ratingCount: number;
+  myRating?: {
+    id: number;
+    rating: number;
+    feedback: string | null;
+    ratingDate: string;
+  } | null;
+  updatedAt: string;
+}
+
+export interface MealRatingRecord {
+  id: number;
+  mealId: number;
+  dayOfWeek: string;
+  mealType: string;
+  items: string;
+  studentId: number;
+  studentName: string;
+  studentUsn: string;
+  roomNumber: string | null;
+  ratingDate: string;
+  rating: number;
+  feedback: string | null;
+  createdAt: string;
+}
+
+export type LostItemCategory =
+  | 'Electronics'
+  | 'ID / Documents'
+  | 'Keys & Wallet'
+  | 'Books & Stationery'
+  | 'Clothing & Accessories'
+  | 'Cash / Valuables'
+  | 'Other';
+
+export type LostItemStatus = 'Reported' | 'Searching' | 'Found' | 'Returned';
+
+export interface LostItemRecord {
+  id: number;
+  studentId: number;
+  studentName: string;
+  studentUsn: string;
+  roomId: number | null;
+  roomNumber: string | null;
+  itemName: string;
+  category: LostItemCategory;
+  description: string;
+  lastSeenLocation: string;
+  lostDate: string;
+  status: LostItemStatus;
+  foundLocation: string | null;
+  wardenRemarks: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type FoodDeliveryPlatform =
+  | 'Swiggy'
+  | 'Zomato'
+  | 'Dominos'
+  | 'Blinkit / Instamart'
+  | 'Local Restaurant'
+  | 'Other';
+
+export type FoodDeliveryStatus =
+  | 'Ordered'
+  | 'Arrived at Gate'
+  | 'Out for Room Delivery'
+  | 'Delivered to Room'
+  | 'Cancelled';
+
+export interface FoodDeliveryRecord {
+  id: number;
+  studentId: number;
+  studentName: string;
+  studentUsn: string;
+  studentPhone: string;
+  roomId: number | null;
+  roomNumber: string | null;
+  buildingBlock: string | null;
+  platform: FoodDeliveryPlatform;
+  restaurantName: string;
+  orderReference: string;
+  itemsSummary: string;
+  expectedTime: string;
+  deliveryPersonContact: string | null;
+  paymentMode: 'Prepaid' | 'Cash on Delivery';
+  deliveryInstructions: string | null;
+  status: FoodDeliveryStatus;
+  securityGuardName: string | null;
+  gateReceivedAt: string | null;
+  deliveredAt: string | null;
+  securityNotes: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface StudentPortalData {
   student: Student | null;
   room: Room | null;
   payments: FeePayment[];
   feeSummary: {
+    totalBilled: number;
     totalPaid: number;
     pendingAmount: number;
     monthlyFee: number;
@@ -182,6 +306,9 @@ export interface StudentPortalData {
   complaints: Complaint[];
   notices: Notice[];
   attendance: AttendanceRecord[];
+  messMenu: MessMenuMeal[];
+  lostItems: LostItemRecord[];
+  foodDeliveries: FoodDeliveryRecord[];
   availablePreviewStudents?: { id: number; fullName: string; usn: string }[];
 }
 

@@ -4,18 +4,32 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { z } from 'zod';
-import { requireAuth, requireAdmin, type AuthRequest } from './src/middleware/auth.ts';
+import {
+  getAuthBootstrapStatus,
+  loginWithEmailPassword,
+  registerStudentAccount,
+  requireAdmin,
+  requireAuth,
+  revokeSession,
+  setupInitialAdmin,
+  type AuthRequest,
+} from './src/middleware/auth.ts';
 import {
   allocateOrTransferRoom,
   BusinessError,
+  cancelOwnFoodDelivery,
   checkoutAllocation,
   createAttendance,
   createComplaint,
   createFeePayment,
+  createFoodDelivery,
+  createLostItem,
+  createMessMenuMeal,
   createNotice,
   createRoom,
   createStudent,
   createVisitor,
+  deleteMessMenuMeal,
   deleteNotice,
   deleteRoom,
   deleteStudent,
@@ -25,12 +39,20 @@ import {
   listAttendance,
   listComplaints,
   listFeePayments,
+  listFoodDeliveries,
+  listLostItems,
+  listMealRatings,
+  listMessMenuMeals,
   listNotices,
   listRooms,
   listStudents,
   listVisitors,
+  submitMealRating,
   updateComplaint,
   updateFeePaymentStatus,
+  updateFoodDelivery,
+  updateLostItem,
+  updateMessMenuMeal,
   updateRoom,
   updateStudent,
   updateVisitor,
@@ -65,6 +87,20 @@ const studentSchema = z.object({
   admissionDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
 });
 
+const studentCreateSchema = studentSchema.extend({
+  initialFee: z
+    .object({
+      totalFee: z.coerce.number().int().min(0).max(500000),
+      paidAmount: z.coerce.number().int().min(0).max(500000).default(0),
+      billingMonth: z.string().regex(/^\d{4}-\d{2}$/).optional(),
+      paymentMethod: z
+        .enum(['UPI', 'Net Banking', 'Debit/Credit Card', 'Cash', 'Bank Transfer'])
+        .optional(),
+      notes: z.string().max(300).optional(),
+    })
+    .optional(),
+});
+
 const roomSchema = z.object({
   roomNumber: z.string().min(1).max(30),
   buildingBlock: z.string().min(1).max(60),
@@ -86,10 +122,11 @@ const feePaymentSchema = z.object({
   studentId: z.coerce.number().int().positive(),
   billingMonth: z.string().regex(/^\d{4}-\d{2}$/),
   amount: z.coerce.number().int().positive().max(500000),
+  paidAmount: z.coerce.number().int().min(0).max(500000).optional(),
   paymentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   paymentMethod: z.enum(['UPI', 'Net Banking', 'Debit/Credit Card', 'Cash', 'Bank Transfer']),
   transactionRef: z.string().max(80).optional(),
-  status: z.enum(['Paid', 'Pending', 'Partial']),
+  status: z.enum(['Paid', 'Pending', 'Partial']).optional(),
   notes: z.string().max(300).optional(),
 });
 
@@ -145,6 +182,91 @@ const noticeSchema = z.object({
   isPinned: z.boolean().default(false),
 });
 
+const messMenuSchema = z.object({
+  dayOfWeek: z.enum([
+    'Monday',
+    'Tuesday',
+    'Wednesday',
+    'Thursday',
+    'Friday',
+    'Saturday',
+    'Sunday',
+  ]),
+  mealType: z.enum(['Breakfast', 'Lunch', 'Evening Snacks', 'Dinner']),
+  items: z.string().min(3).max(600),
+  servingStart: z.string().min(3).max(25),
+  servingEnd: z.string().min(3).max(25),
+  dietaryNote: z.string().max(120).nullable().optional(),
+  specialNote: z.string().max(160).nullable().optional(),
+});
+
+const mealRatingSchema = z.object({
+  mealId: z.coerce.number().int().positive(),
+  studentId: z.coerce.number().int().positive().optional(),
+  rating: z.coerce.number().int().min(1).max(5),
+  feedback: z.string().max(500).nullable().optional(),
+  ratingDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional(),
+});
+
+const lostItemCreateSchema = z.object({
+  studentId: z.coerce.number().int().positive().optional(),
+  itemName: z.string().min(2).max(140),
+  category: z.enum([
+    'Electronics',
+    'ID / Documents',
+    'Keys & Wallet',
+    'Books & Stationery',
+    'Clothing & Accessories',
+    'Cash / Valuables',
+    'Other',
+  ]),
+  description: z.string().min(4).max(1000),
+  lastSeenLocation: z.string().min(2).max(200),
+  lostDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+});
+
+const lostItemUpdateSchema = z.object({
+  status: z.enum(['Reported', 'Searching', 'Found', 'Returned']),
+  foundLocation: z.string().max(200).nullable().optional(),
+  wardenRemarks: z.string().max(600).nullable().optional(),
+});
+
+const foodDeliveryCreateSchema = z.object({
+  studentId: z.coerce.number().int().positive().optional(),
+  platform: z.enum([
+    'Swiggy',
+    'Zomato',
+    'Dominos',
+    'Blinkit / Instamart',
+    'Local Restaurant',
+    'Other',
+  ]),
+  restaurantName: z.string().min(2).max(140),
+  orderReference: z.string().min(2).max(60),
+  itemsSummary: z.string().min(2).max(400),
+  expectedTime: z.string().min(3).max(40),
+  deliveryPersonContact: z.string().max(60).nullable().optional(),
+  paymentMode: z.enum(['Prepaid', 'Cash on Delivery']).default('Prepaid'),
+  deliveryInstructions: z.string().max(300).nullable().optional(),
+});
+
+const foodDeliveryUpdateSchema = z.object({
+  status: z.enum([
+    'Ordered',
+    'Arrived at Gate',
+    'Out for Room Delivery',
+    'Delivered to Room',
+    'Cancelled',
+  ]),
+  securityGuardName: z.string().max(120).nullable().optional(),
+  gateReceivedAt: z.string().max(40).nullable().optional(),
+  deliveredAt: z.string().max(40).nullable().optional(),
+  securityNotes: z.string().max(500).nullable().optional(),
+});
+
 const chatSchema = z.object({
   message: z.string().min(1).max(2000),
   mode: z.enum(['ADMIN', 'STUDENT']).optional(),
@@ -184,7 +306,76 @@ function handleError(res: Response, error: unknown) {
   return res.status(500).json({ error: message });
 }
 
-// ---------- AUTH PROFILE ----------
+const loginSchema = z.object({
+  email: z.string().email().max(150),
+  password: z.string().min(1).max(128),
+});
+
+const registerSchema = z.object({
+  fullName: z.string().min(2).max(120),
+  email: z.string().email().max(150),
+  password: z.string().min(8, 'Password must be at least 8 characters long.').max(128),
+});
+
+// ---------- AUTHENTICATION ----------
+app.get('/api/auth/bootstrap-status', async (_req, res) => {
+  try {
+    const status = await getAuthBootstrapStatus();
+    res.json(status);
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+app.post('/api/auth/setup-admin', async (req, res) => {
+  try {
+    const parsed = registerSchema.parse(req.body);
+    const result = await setupInitialAdmin(parsed);
+    res.status(201).json(result);
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    const parsed = loginSchema.parse(req.body);
+    const clientKey =
+      (typeof req.headers['x-forwarded-for'] === 'string'
+        ? req.headers['x-forwarded-for'].split(',')[0]?.trim()
+        : req.ip) || 'unknown';
+    const result = await loginWithEmailPassword({
+      email: parsed.email,
+      password: parsed.password,
+      clientKey,
+    });
+    res.json(result);
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+app.post('/api/auth/register', async (req, res) => {
+  try {
+    const parsed = registerSchema.parse(req.body);
+    const result = await registerStudentAccount(parsed);
+    res.status(201).json(result);
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+app.post('/api/auth/logout', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    if (req.sessionTokenHash) {
+      await revokeSession(req.sessionTokenHash);
+    }
+    res.json({ loggedOut: true });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
 app.get('/api/auth/me', requireAuth, (req: AuthRequest, res) => {
   res.json(req.appUser);
 });
@@ -211,7 +402,7 @@ app.get('/api/students', requireAuth, requireAdmin, async (_req, res) => {
 
 app.post('/api/students', requireAuth, requireAdmin, async (req, res) => {
   try {
-    const parsed = studentSchema.parse(req.body);
+    const parsed = studentCreateSchema.parse(req.body);
     const created = await createStudent(parsed);
     res.status(201).json(created);
   } catch (error) {
@@ -343,7 +534,10 @@ app.patch('/api/fees/:id', requireAuth, requireAdmin, async (req, res) => {
     const id = parseId(req.params.id);
     const parsed = z
       .object({
-        status: z.enum(['Paid', 'Pending', 'Partial']),
+        status: z.enum(['Paid', 'Pending', 'Partial']).optional(),
+        amount: z.coerce.number().int().positive().max(500000).optional(),
+        paidAmount: z.coerce.number().int().min(0).max(500000).optional(),
+        additionalPaidAmount: z.coerce.number().int().min(0).max(500000).optional(),
         paymentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
         paymentMethod: z
           .enum(['UPI', 'Net Banking', 'Debit/Credit Card', 'Cash', 'Bank Transfer'])
@@ -491,6 +685,202 @@ app.delete('/api/notices/:id', requireAuth, requireAdmin, async (req, res) => {
   }
 });
 
+// ---------- MESS MENU & FOOD RATINGS ----------
+app.get('/api/mess-menu', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const data = await listMessMenuMeals(req.appUser?.studentId ?? null);
+    res.json(data);
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+app.post('/api/mess-menu', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const parsed = messMenuSchema.parse(req.body);
+    const created = await createMessMenuMeal(parsed);
+    res.status(201).json(created);
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+app.put('/api/mess-menu/:id', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const id = parseId(req.params.id);
+    const parsed = messMenuSchema.parse(req.body);
+    const updated = await updateMessMenuMeal(id, parsed);
+    res.json(updated);
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+app.delete('/api/mess-menu/:id', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const id = parseId(req.params.id);
+    const result = await deleteMessMenuMeal(id);
+    res.json(result);
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+app.get('/api/mess-menu/ratings', requireAuth, requireAdmin, async (_req, res) => {
+  try {
+    const data = await listMealRatings();
+    res.json(data);
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+app.post('/api/mess-menu/ratings', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = mealRatingSchema.parse(req.body);
+    const isAdmin = req.appUser?.role === 'ADMIN';
+    const targetStudentId = isAdmin
+      ? parsed.studentId ?? req.appUser?.studentId
+      : req.appUser?.studentId;
+
+    if (!targetStudentId) {
+      return res.status(400).json({
+        error: 'No student profile is linked to this account yet. Please contact the hostel warden.',
+      });
+    }
+
+    const created = await submitMealRating({
+      mealId: parsed.mealId,
+      studentId: targetStudentId,
+      rating: parsed.rating,
+      feedback: parsed.feedback,
+      ratingDate: parsed.ratingDate || new Date().toISOString().slice(0, 10),
+    });
+    res.status(201).json(created);
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+// ---------- LOST ITEMS (ROOM / HOSTEL LOST & FOUND) ----------
+app.get('/api/lost-items', requireAuth, requireAdmin, async (_req, res) => {
+  try {
+    const data = await listLostItems();
+    res.json(data);
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+app.post('/api/lost-items', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = lostItemCreateSchema.parse(req.body);
+    const isAdmin = req.appUser?.role === 'ADMIN';
+    const targetStudentId = isAdmin
+      ? parsed.studentId ?? req.appUser?.studentId
+      : req.appUser?.studentId;
+
+    if (!targetStudentId) {
+      return res.status(400).json({
+        error: 'No student profile is linked to this account yet. Please contact the hostel warden.',
+      });
+    }
+
+    const created = await createLostItem({
+      studentId: targetStudentId,
+      itemName: parsed.itemName,
+      category: parsed.category,
+      description: parsed.description,
+      lastSeenLocation: parsed.lastSeenLocation,
+      lostDate: parsed.lostDate,
+    });
+    res.status(201).json(created);
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+app.patch('/api/lost-items/:id', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const id = parseId(req.params.id);
+    const parsed = lostItemUpdateSchema.parse(req.body);
+    const updated = await updateLostItem(id, parsed);
+    res.json(updated);
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+// ---------- FOOD DELIVERIES (SECURITY GATE TO ROOM DELIVERY) ----------
+app.get('/api/food-deliveries', requireAuth, requireAdmin, async (_req, res) => {
+  try {
+    const data = await listFoodDeliveries();
+    res.json(data);
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+app.post('/api/food-deliveries', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = foodDeliveryCreateSchema.parse(req.body);
+    const isAdmin = req.appUser?.role === 'ADMIN';
+    const targetStudentId = isAdmin
+      ? parsed.studentId ?? req.appUser?.studentId
+      : req.appUser?.studentId;
+
+    if (!targetStudentId) {
+      return res.status(400).json({
+        error: 'No student profile is linked to this account yet. Please contact the hostel warden.',
+      });
+    }
+
+    const created = await createFoodDelivery({
+      studentId: targetStudentId,
+      platform: parsed.platform,
+      restaurantName: parsed.restaurantName,
+      orderReference: parsed.orderReference,
+      itemsSummary: parsed.itemsSummary,
+      expectedTime: parsed.expectedTime,
+      deliveryPersonContact: parsed.deliveryPersonContact,
+      paymentMode: parsed.paymentMode,
+      deliveryInstructions: parsed.deliveryInstructions,
+    });
+    res.status(201).json(created);
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+app.patch('/api/food-deliveries/:id', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const id = parseId(req.params.id);
+    const parsed = foodDeliveryUpdateSchema.parse(req.body);
+    const updated = await updateFoodDelivery(id, parsed);
+    res.json(updated);
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+app.patch('/api/food-deliveries/:id/cancel', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const id = parseId(req.params.id);
+    const isAdmin = req.appUser?.role === 'ADMIN';
+    const targetStudentId = isAdmin
+      ? (req.body?.studentId ? Number(req.body.studentId) : req.appUser?.studentId)
+      : req.appUser?.studentId;
+
+    if (!targetStudentId) {
+      return res.status(400).json({ error: 'Student profile is required to cancel an order.' });
+    }
+    const updated = await cancelOwnFoodDelivery(id, targetStudentId);
+    res.json(updated);
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
 // ---------- STUDENT PORTAL ----------
 app.get('/api/student-portal/me', requireAuth, async (req: AuthRequest, res) => {
   try {
@@ -519,12 +909,38 @@ app.post('/api/chat', requireAuth, async (req: AuthRequest, res) => {
     const effectiveRole: 'ADMIN' | 'STUDENT' =
       isAdmin && parsed.mode === 'STUDENT' ? 'STUDENT' : isAdmin ? 'ADMIN' : 'STUDENT';
 
+    const weekdayNames = [
+      'Sunday',
+      'Monday',
+      'Tuesday',
+      'Wednesday',
+      'Thursday',
+      'Friday',
+      'Saturday',
+    ];
+    const todayWeekday = weekdayNames[new Date().getDay()] || 'Monday';
+
     let contextSummary = '';
     if (effectiveRole === 'ADMIN') {
-      const dash = await getAdminDashboardSummary();
+      const [dash, allMenu, allLost, allDeliveries] = await Promise.all([
+        getAdminDashboardSummary(),
+        listMessMenuMeals(null),
+        listLostItems(),
+        listFoodDeliveries(),
+      ]);
       const k = dash.kpis;
-      contextSummary = `Total Students: ${k.totalStudents} | Total Rooms: ${k.totalRooms} (${k.occupiedRooms} occupied, ${k.availableRooms} with available beds) | Bed Utilization: ${k.occupiedBeds}/${k.totalCapacity} | Collected Fees: ₹${k.totalFeeCollected.toLocaleString('en-IN')} | Pending Fees: ₹${k.pendingFees.toLocaleString('en-IN')} | Active Complaints: ${k.activeComplaints} | Active/Pending Visitors: ${k.visitorsToday}.
+      const todayMenu = allMenu
+        .filter((m) => m.dayOfWeek === todayWeekday)
+        .map((m) => `${m.mealType} (${m.servingStart}-${m.servingEnd}): ${m.items}`)
+        .join(' | ');
+      const openLost = allLost.filter((l) => l.status !== 'Returned').length;
+      const activeDeliveries = allDeliveries.filter(
+        (d) => d.status !== 'Delivered to Room' && d.status !== 'Cancelled'
+      ).length;
+
+      contextSummary = `Total Students: ${k.totalStudents} | Total Rooms: ${k.totalRooms} (${k.occupiedRooms} occupied, ${k.availableRooms} with available beds) | Bed Utilization: ${k.occupiedBeds}/${k.totalCapacity} | Collected Fees: ₹${k.totalFeeCollected.toLocaleString('en-IN')} | Pending Fees: ₹${k.pendingFees.toLocaleString('en-IN')} | Active Complaints: ${k.activeComplaints} | Active/Pending Visitors: ${k.visitorsToday} | Open Lost Item Reports: ${openLost} | Active Food Deliveries at Gate/En Route: ${activeDeliveries}.
 Block Occupancy: ${dash.occupancyByBlock.map((b) => `${b.block}: ${b.occupied}/${b.capacity} beds`).join('; ')}.
+Today's Mess Menu (${todayWeekday}): ${todayMenu || 'Not scheduled'}.
 Open Complaints: ${dash.recentComplaints
         .filter((c) => c.status !== 'Resolved')
         .map((c) => `#${c.id} [${c.category} - ${c.status}] ${c.title} (${c.roomNumber || 'Unassigned'})`)
@@ -535,14 +951,21 @@ Open Complaints: ${dash.recentComplaints
           ? parsed.previewStudentId
           : req.appUser?.studentId ?? null;
       const portal = await getStudentPortalSummary(targetStudentId, isAdmin);
+      const todayMenu = portal.messMenu
+        .filter((m) => m.dayOfWeek === todayWeekday)
+        .map((m) => `${m.mealType} (${m.servingStart}-${m.servingEnd}): ${m.items}`)
+        .join(' | ');
       if (portal.student) {
         contextSummary = `Resident: ${portal.student.fullName} (USN: ${portal.student.usn}, Dept: ${portal.student.department}, Sem: ${portal.student.semester}).
 Allocated Room: ${portal.room ? `${portal.room.roomNumber} (${portal.room.buildingBlock}, Floor ${portal.room.floor}, ${portal.room.roomType}, Monthly Fee ₹${portal.room.monthlyFee})` : 'Not allocated yet'}.
-Fee Summary: Total Paid ₹${portal.feeSummary.totalPaid}, Pending Dues ₹${portal.feeSummary.pendingAmount}.
+Fee Summary: Total Fee Billed ₹${portal.feeSummary.totalBilled}, Total Paid ₹${portal.feeSummary.totalPaid}, Remaining Balance ₹${portal.feeSummary.pendingAmount}.
+Today's Mess Menu (${todayWeekday}): ${todayMenu || 'Not scheduled'}.
+My Active Food Deliveries: ${portal.foodDeliveries.filter((d) => d.status !== 'Delivered to Room' && d.status !== 'Cancelled').map((d) => `${d.platform} ${d.restaurantName} [${d.status}]`).join('; ') || 'None'}.
+My Lost Item Reports: ${portal.lostItems.map((l) => `${l.itemName} [${l.status}]`).join('; ') || 'None'}.
 Open Complaints: ${portal.complaints.filter((c) => c.status !== 'Resolved').map((c) => `[${c.status}] ${c.category}: ${c.title}`).join('; ') || 'None'}.
 Latest Notices: ${portal.notices.slice(0, 3).map((n) => `${n.title}: ${n.content}`).join(' | ')}.`;
       } else {
-        contextSummary = `Signed-in user has no linked student hostel record yet. Latest notices: ${portal.notices
+        contextSummary = `Signed-in user has no linked student hostel record yet. Today's Mess Menu (${todayWeekday}): ${todayMenu || 'Not scheduled'}. Latest notices: ${portal.notices
           .slice(0, 3)
           .map((n) => n.title)
           .join('; ')}.`;

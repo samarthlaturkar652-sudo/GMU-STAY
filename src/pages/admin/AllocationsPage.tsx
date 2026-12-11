@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { KeyRound, LogOut, Search } from 'lucide-react';
 import { api, extractApiError } from '../../lib/api.ts';
 import { Room, RoomAllocation, Student } from '../../types/hostel.ts';
@@ -19,6 +20,7 @@ const PAGE_SIZE = 8;
 
 export const AllocationsPage: React.FC = () => {
   const { showToast } = useToast();
+  const navigate = useNavigate();
   const [allocations, setAllocations] = useState<RoomAllocation[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
   const [rooms, setRooms] = useState<Room[]>([]);
@@ -89,6 +91,19 @@ export const AllocationsPage: React.FC = () => {
 
   const selectedStudent = students.find((s) => String(s.id) === studentId);
 
+  const selectableRooms = useMemo(
+    () =>
+      availableRooms.filter(
+        (r) => !selectedStudent?.roomId || r.id !== selectedStudent.roomId
+      ),
+    [availableRooms, selectedStudent]
+  );
+
+  const openAllocationModal = () => {
+    setModalOpen(true);
+    void loadAll();
+  };
+
   const handleAllocate = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
@@ -143,7 +158,7 @@ export const AllocationsPage: React.FC = () => {
         actions={
           <button
             type="button"
-            onClick={() => setModalOpen(true)}
+            onClick={openAllocationModal}
             className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap"
           >
             <KeyRound className="w-4 h-4" />
@@ -209,7 +224,7 @@ export const AllocationsPage: React.FC = () => {
           action={
             <button
               type="button"
-              onClick={() => setModalOpen(true)}
+              onClick={openAllocationModal}
               className="px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg"
             >
               Allocate Room
@@ -325,16 +340,37 @@ export const AllocationsPage: React.FC = () => {
               required
               value={roomId}
               onChange={(e) => setRoomId(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+              disabled={selectableRooms.length === 0}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600 disabled:bg-slate-50 disabled:text-slate-400"
             >
-              <option value="">Choose an available room...</option>
-              {availableRooms.map((r) => (
+              <option value="">
+                {selectableRooms.length === 0
+                  ? 'No available rooms with open beds'
+                  : 'Choose an available room...'}
+              </option>
+              {selectableRooms.map((r) => (
                 <option key={r.id} value={r.id}>
                   {r.roomNumber} · {r.buildingBlock} ({r.roomType}) — {r.availableBeds} bed(s) free
                   · {formatINR(r.monthlyFee)}/mo
                 </option>
               ))}
             </select>
+            {selectableRooms.length === 0 && (
+              <p className="mt-1.5 text-xs text-amber-700">
+                No open rooms found.{' '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalOpen(false);
+                    navigate('/rooms');
+                  }}
+                  className="font-semibold underline hover:text-amber-900"
+                >
+                  Add or open a room in Room Management
+                </button>{' '}
+                first.
+              </p>
+            )}
           </div>
 
           <div>

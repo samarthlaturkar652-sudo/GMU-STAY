@@ -17,6 +17,9 @@ import {
   Bot,
   GraduationCap,
   Shield,
+  UtensilsCrossed,
+  PackageSearch,
+  ShoppingBag,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { ChatAssistant } from './ChatAssistant.tsx';
@@ -33,6 +36,9 @@ const ADMIN_NAV: NavItem[] = [
   { to: '/rooms', label: 'Rooms', icon: BedDouble },
   { to: '/allocations', label: 'Room Allocation', icon: KeyRound },
   { to: '/fees', label: 'Fee Management', icon: CreditCard },
+  { to: '/mess-menu', label: 'Mess Menu & Ratings', icon: UtensilsCrossed },
+  { to: '/food-deliveries', label: 'Food Delivery Desk', icon: ShoppingBag },
+  { to: '/lost-items', label: 'Lost & Found', icon: PackageSearch },
   { to: '/complaints', label: 'Complaints', icon: MessageSquareWarning },
   { to: '/visitors', label: 'Visitors', icon: UserCheck },
   { to: '/attendance', label: 'Attendance', icon: CalendarCheck },
@@ -46,6 +52,9 @@ const ROUTE_TITLES: Record<string, string> = {
   '/rooms': 'Room Management',
   '/allocations': 'Room Allocations',
   '/fees': 'Fee Management',
+  '/mess-menu': 'Mess Menu & Food Ratings',
+  '/food-deliveries': 'Security Food Delivery Desk',
+  '/lost-items': 'Lost & Found Register',
   '/complaints': 'Complaint Desk',
   '/visitors': 'Visitor Register',
   '/attendance': 'Attendance Logs',
