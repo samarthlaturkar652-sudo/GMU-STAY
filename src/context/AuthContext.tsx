@@ -35,8 +35,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const { data } = await api.get<{ needsAdminSetup: boolean }>('/auth/bootstrap-status');
       setNeedsAdminSetup(Boolean(data.needsAdminSetup));
-    } catch {
+    } catch (err) {
       setNeedsAdminSetup(false);
+      setAuthError(extractApiError(err));
     } finally {
       setLoading(false);
     }
